@@ -1,5 +1,5 @@
 // The DevTools console greeting (Task F.1, src/lib/console-greeting.ts): its text with the OPEN_TO_WORK flag on and
-// off, the profile URLs from resume.yaml, no email or phone, the badge contrast, the script's escaping, and (on dist/)
+// off, the profile URLs from resume.yaml, the repo link (Task 2.27), no email or phone, the badge contrast, the script's escaping, and (on dist/)
 // that every page but /resume inlines it exactly once. Its last line is the CTF chain's clue 1 (src/lib/ctf.mts), in
 // either flag state; the clue itself is tested in tests/ctf.test.ts. That the browser logs it once with no CSP violation is in
 // tests/e2e/console-greeting.spec.ts. Comparisons with the email or phone report only true/false.
@@ -14,13 +14,14 @@ import {
   OPEN_TO_WORK_LABEL,
   OPEN_TO_WORK_STYLE,
   SA_ASCII,
+  SOURCE_REPO_LABEL,
   consoleGreeting,
   consoleGreetingScript,
 } from '../src/lib/console-greeting.ts';
 import { CTF_CONSOLE_LINE } from '../src/lib/ctf.mts';
 import { joinEmail } from '../src/lib/email-client.ts';
 import { getEmailParts, getResume } from '../src/lib/resume.ts';
-import { OPEN_TO_WORK } from '../src/lib/site.ts';
+import { OPEN_TO_WORK, SOURCE_REPO_URL } from '../src/lib/site.ts';
 import { contrast } from './helpers/contrast.ts';
 
 const { name, profiles } = getResume().basics;
@@ -37,6 +38,11 @@ test('resume.yaml has the LinkedIn and GitHub profiles the greeting links to', (
   assert.match(GITHUB, /^https:\/\/github\.com\//);
 });
 
+test("the repo link is this site's repo, under the GitHub profile from resume.yaml (Task 2.27)", () => {
+  assert.equal(SOURCE_REPO_URL, 'https://github.com/ShaharAshe/personal-website');
+  assert.ok(SOURCE_REPO_URL.startsWith(`${GITHUB}/`), `${SOURCE_REPO_URL} is not under ${GITHUB}`);
+});
+
 test('the ASCII art is "SA": the initials of basics.name, 5 lines, no trailing spaces', () => {
   const initials = name
     .split(/\s+/)
@@ -47,10 +53,18 @@ test('the ASCII art is "SA": the initials of basics.name, 5 lines, no trailing s
   for (const line of SA_ASCII) assert.equal(line, line.trimEnd(), `trailing space in ${JSON.stringify(line)}`);
 });
 
-test('flag on: ASCII art, the "Open to work" badge with the LinkedIn URL, the GitHub URL, then the CTF clue', () => {
+test('flag on: ASCII art, the "Open to work" badge with the LinkedIn URL, the GitHub URL, the repo URL, then the CTF clue', () => {
   assert.equal(
     on.format,
-    [...SA_ASCII, '', `%c ${OPEN_TO_WORK_LABEL} %c LinkedIn: ${LINKEDIN}`, `GitHub: ${GITHUB}`, '', clue].join('\n'),
+    [
+      ...SA_ASCII,
+      '',
+      `%c ${OPEN_TO_WORK_LABEL} %c LinkedIn: ${LINKEDIN}`,
+      `GitHub: ${GITHUB}`,
+      `${SOURCE_REPO_LABEL}: ${SOURCE_REPO_URL}`,
+      '',
+      clue,
+    ].join('\n'),
   );
   assert.equal(on.format.match(/%c/g)?.length, 2);
   assert.deepEqual(on.styles, [OPEN_TO_WORK_STYLE, '']);
@@ -66,6 +80,17 @@ test('flag off: the same greeting without the "Open to work" line', () => {
   assert.equal(off.format, withoutBadgeLine);
   assert.ok(off.format.includes(GITHUB));
   assert.ok(off.format.endsWith(`\n\n${clue}`), 'the CTF clue is the last line with the flag off too');
+});
+
+test('both flag states: the repo line comes right after the GitHub line, once, and the clue stays last', () => {
+  for (const { format } of [on, off]) {
+    const lines = format.split('\n');
+    const at = lines.indexOf(`GitHub: ${GITHUB}`);
+    assert.ok(at >= 0);
+    assert.equal(lines[at + 1], `${SOURCE_REPO_LABEL}: ${SOURCE_REPO_URL}`);
+    assert.equal(format.split(SOURCE_REPO_URL).length - 1, 1);
+    assert.deepEqual(lines.slice(-2), ['', clue]);
+  }
 });
 
 test('a missing LinkedIn or GitHub profile fails the build', () => {
@@ -95,8 +120,8 @@ for (const [state, greeting] of [
     assert.equal(/@/.test(text), false);
   });
 
-  test(`flag ${state}: no phone (checked with the profile URLs removed, whose slugs may end in digits)`, () => {
-    const rest = text.replaceAll(LINKEDIN, '').replaceAll(GITHUB, '');
+  test(`flag ${state}: no phone (checked with the profile and repo URLs removed, whose slugs may end in digits)`, () => {
+    const rest = text.replaceAll(SOURCE_REPO_URL, '').replaceAll(LINKEDIN, '').replaceAll(GITHUB, '');
     const phone = (process.env.CV_PHONE ?? '').replace(/\D/g, '');
     if (phone) assert.equal(rest.replace(/\D/g, '').includes(phone), false);
     assert.equal(/\d{7,}/.test(rest), false);

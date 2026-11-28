@@ -77,7 +77,9 @@ Reality check performed before this plan:
 - GitHub disables scheduled workflows after 60 days with no repository activity. Regular commits/PRs
   prevent that; if it does get disabled, re-enabling requires a manual click — Actions tab → select the
   workflow → "Enable workflow" banner. A `workflow_dispatch` run or a push does not auto-reinstate a
-  disabled schedule.
+  disabled schedule. Since Task 2.27 (4.2b), a watchdog workflow (`.github/workflows/daily-build-watch.yml`)
+  opens a reminder issue, which @mentions the owner, after 45 days without a commit on `main` or as soon as
+  `deploy.yml` isn't active.
 
 ## Things the user needs to do themselves (and when)
 
@@ -93,9 +95,9 @@ Reality check performed before this plan:
 | 8 | Decide contact-form email provider: Cloudflare Email Routing vs Resend; provide its secret/API key as a Cloudflare secret | Milestone 3, Task 3.3 |
 | 9 | Choose and purchase the domain via Cloudflare Registrar | Milestone 4, Task 4.1 |
 | 10 | Create a local `.env` (from `.env.example`) with your real `CV_PHONE`; add `CV_PHONE` as a GitHub Actions secret | Before Milestone 1, Task 1.2 (local), and Task 1.5 (CI secret) |
-| 11 | Before making the repo public: delete the stale remote branch `ci/deploy`; then change the repo visibility to public | Task 2.16 (user decision in 2.5: make it public once the MVP is live; the pre-commit hook from 2.4c is already in place). `ci/deploy` is already gone (checked in 2.16). **Unblocked (2.24):** #13 and #14 are decided and the pre-public audit is done; nothing else waits |
-| 12 | Right after making it public: enable secret scanning + push protection and Dependabot alerts; confirm the `main` ruleset from Task 2.17 now shows as enforced (created by the user in 2.17: a PR is required, the `build` check must pass, the branch must be up to date, and force pushes and deletion are blocked; this deliberately reverses the earlier "no required PRs, no required status checks" wording, since direct pushes to `main` are no longer the workflow); check that PRs from forks need approval before they run Actions (Settings → Actions → General) | Task 2.16 (right after #11) |
-| 13 | Email privacy: git now uses the GitHub noreply address for new commits (set on 2026-11-02; GitHub Settings → Emails: keep email private and block command-line pushes that expose it are on). Decide whether to rewrite the existing commits' author email, and whether to switch `resume.yaml` to a `contact@<domain>` address first (see #14), before the repo goes public | Task 2.16 (before making the repo public, #11). Audit in 2.16: 23 of 37 commits (2026-10-17 to 2026-11-01) carry the personal address; it's also in `resume.yaml`'s history by design. No phone, no secrets. **Decided (user, 2026-11-25; recorded in 2.24): no history rewrite.** The old commits keep their author email. The same address is on the site, in `resume.yaml` and in the PDF on purpose, so a rewrite would hide nothing and would need a force push to `main`. New commits use the noreply address (since 2026-11-02). Once the repo is public, consider adding a repo link to the console greeting (F.1, `src/lib/console-greeting.ts`) |
+| 11 | Before making the repo public: delete the stale remote branch `ci/deploy`; then change the repo visibility to public | Task 2.16 (user decision in 2.5: make it public once the MVP is live; the pre-commit hook from 2.4c is already in place). `ci/deploy` is already gone (checked in 2.16). **Unblocked (2.24):** #13 and #14 are decided and the pre-public audit is done; nothing else waits. **Done (user, 2026-11-26; recorded in 2.27):** `gh repo edit --visibility public`, verified PUBLIC |
+| 12 | Right after making it public: enable secret scanning + push protection and Dependabot alerts; confirm the `main` ruleset from Task 2.17 now shows as enforced (created by the user in 2.17: a PR is required, the `build` check must pass, the branch must be up to date, and force pushes and deletion are blocked; this deliberately reverses the earlier "no required PRs, no required status checks" wording, since direct pushes to `main` are no longer the workflow); check that PRs from forks need approval before they run Actions (Settings → Actions → General) | Task 2.16 (right after #11). **Done (user, 2026-11-26, verified with `gh api`; recorded in 2.27):** Secret Protection (secret scanning) and push protection on; Dependabot alerts on, Dependabot security-update PRs off on purpose (fixes go through tasks, as in 2.26); the `protect-main` ruleset is Active and enforced (restrict deletions, require a PR, require the `build` check with up-to-date branches, block force pushes); fork PR workflows need approval for all external contributors; workflow permissions are read-only, and Actions can't create or approve PRs |
+| 13 | Email privacy: git now uses the GitHub noreply address for new commits (set on 2026-11-02; GitHub Settings → Emails: keep email private and block command-line pushes that expose it are on). Decide whether to rewrite the existing commits' author email, and whether to switch `resume.yaml` to a `contact@<domain>` address first (see #14), before the repo goes public | Task 2.16 (before making the repo public, #11). Audit in 2.16: 23 of 37 commits (2026-10-17 to 2026-11-01) carry the personal address; it's also in `resume.yaml`'s history by design. No phone, no secrets. **Decided (user, 2026-11-25; recorded in 2.24): no history rewrite.** The old commits keep their author email. The same address is on the site, in `resume.yaml` and in the PDF on purpose, so a rewrite would hide nothing and would need a force push to `main`. New commits use the noreply address (since 2026-11-02). Once the repo is public, consider adding a repo link to the console greeting (F.1, `src/lib/console-greeting.ts`): done in 2.27 |
 | 14 | Consider a `contact@<domain>` address via Cloudflare Email Routing for `resume.yaml` and the PDF, so the personal Gmail isn't public anywhere. If wanted before the repo goes public, buy the domain (#9) before going public (#11) | Milestone 4, Task 4.2. **Decided (user, 2026-11-25; recorded in 2.24): no `contact@<domain>`.** The site, `resume.yaml` and the PDF keep the real address (still never as plain text in `dist/` HTML; hard rule 8 unchanged). The only domain address planned is `security@<domain>` for F.6 |
 
 ## New dependencies introduced by this plan
@@ -1286,7 +1288,8 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
   - Linked to action item #12, which already lists branch protection. Its current wording ("no required PRs,
     and no required status checks, since those would block direct pushes too") was written for a direct-push
     workflow; this task reverses that on purpose, and #12's wording is updated to match.
-  - Depends on: 2.16. Enforcement may wait on action items #11–#12.
+  - Depends on: 2.16. Enforcement may wait on action items #11–#12. (Both done on 2026-11-26: the ruleset is enforced
+    since then, recorded in 2.27.)
   - **Done (2026-11-13).** Delivered through the first branch + PR (`task/2-17-pr-workflow`), not a push
     to `main`.
     - **Free-plan finding (checked by the user):** rulesets on a private Free-plan repo are created but not
@@ -1869,6 +1872,59 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
       changed, so there was no `--repeat-each` run.
     - After the merge: the user checks that GitHub closes the 8 alerts.
 
+- [x] **2.27 Post-public follow-ups** — The repo went public on 2026-11-26. Record what the user did then (#11, #12),
+  keep the daily build from stopping silently (4.2b, done early), and add the repo link to the console greeting (F.1).
+  Dependabot showed 0 open alerts after 2.26.
+  - Depends on: 2.26.
+  - Files: this file (#11, #12, #13, the 60-day note, 2.17, F.1, F.4, 4.2b, 4.3, this entry), `docs/design-doc.md`
+    §13.3 and §14, `README.md`, `CLAUDE.md` (directory map), `.github/workflows/daily-build-watch.yml` (new),
+    `scripts/ci/daily-build-watch.ts` and `scripts/ci/watch-daily-build.ts` (new), `tests/daily-build-watch.test.ts`
+    (new), `src/lib/site.ts`, `src/lib/console-greeting.ts`, `tests/console-greeting.test.ts`,
+    `tests/e2e/console-greeting.spec.ts`.
+  - **Done (2026-11-28).**
+    - **Recorded:** #11 (public, verified) and #12 (secret scanning + push protection, Dependabot alerts with
+      security-update PRs off on purpose, the enforced `protect-main` ruleset, fork PR approval, read-only workflow
+      permissions), both done by the user on 2026-11-26 and verified with `gh api`.
+    - **4.2b, researched** (GitHub docs, read 2026-11-28):
+      - [Events that trigger workflows → schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+        and [Disabling and enabling a workflow](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-workflow-runs/disabling-and-enabling-a-workflow):
+        "In a public repository, scheduled workflows are automatically disabled when no repository activity has
+        occurred in 60 days." The docs don't define "activity", and they don't document an email when it happens.
+      - [REST: Enable a workflow](https://docs.github.com/en/rest/actions/workflows#enable-a-workflow) needs Actions:
+        write ([fine-grained token permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)).
+        Nothing says that calling it on an active workflow resets the 60-day timer.
+      - The best-known keepalive action (gautamkrishnar/keepalive-workflow) was disabled by GitHub staff for a
+        terms-of-service violation, with no reason given.
+      - A commit to `main` is ruled out: `main` requires a PR, and empty commits pollute the history.
+    - **4.2b, decided (user, 2026-11-28): a reminder and a status check, no keepalive.** It relies only on documented
+      behaviour. A real merged PR resets the timer.
+      - `.github/workflows/daily-build-watch.yml`, job `watch` (not `build`, the required check's name). It runs daily
+        at 05:41 UTC, by hand (`threshold_days`, `dry_run`), and as a dry run on PRs that change the watchdog. Fork PRs
+        are skipped.
+      - Permissions: `{}` at the top; the job gets `contents: read`, `actions: read`, `issues: write`. Only
+        `actions/checkout` and `actions/setup-node`, at `deploy.yml`'s versions. No `npm ci`.
+      - `scripts/ci/daily-build-watch.ts`: `decide()` (pure) and `runWatch()` (GitHub API through an injected `fetch`).
+        It opens one `[daily build]` issue when `main`'s last commit is 45 or more days old, or `deploy.yml`'s state
+        isn't `active`. The body starts with `@ShaharAshe`, so GitHub notifies the owner even though
+        `github-actions[bot]` opens it. It closes the issue (with a comment) once both are fine again. A dry run writes
+        nothing. Any API error, or Issues turned off on the repo (`has_issues`, true on 2026-11-28), fails the run.
+      - The watchdog falls under the same 60-day rule, but it fires at day 45.
+    - **F.1:** the greeting's new line `Source code: https://github.com/ShaharAshe/personal-website`
+      (`SOURCE_REPO_URL` in `src/lib/site.ts`) comes right after the GitHub line. The blank line and the CTF clue
+      stay last; `OPEN_TO_WORK`, the one `console.log` call and "not on /resume" are unchanged. The CSP line stays
+      784/2000 (838 on a doodle day): the inline script's hash changed, its length didn't.
+    - Tests: `npm test` 738 → 761 (`tests/daily-build-watch.test.ts`, 21 new; `tests/console-greeting.test.ts`, 2
+      new). e2e 454 → 454 on Windows and on Linux (the repo-link assertion was added inside the existing greeting
+      tests); `tests/e2e/console-greeting.spec.ts` with `--repeat-each=10` on Linux: 40 passed. `npm run test:live`
+      fails on the repo-link assertion until this is deployed.
+    - Verified before merge: a local dry run against the real API (read-only, the token from `gh auth token`), and
+      the PR's own dry run (the paths filter).
+    - After the merge (user):
+      1. `gh workflow run daily-build-watch.yml -f threshold_days=0` opens the reminder issue.
+      2. `gh workflow run daily-build-watch.yml` closes it.
+      3. `gh run list --workflow daily-build-watch.yml` shows the scheduled runs from the next day on.
+      4. The user confirms the test issue's notification reached them (email or GitHub notifications).
+
 ## Fun (after MVP)
 
 Small extras for curious visitors, added after the MVP is live (2.16) and before Milestone 3. None of them
@@ -1879,7 +1935,8 @@ Note: the `>_` favicon for terminal view was done as Task 2.21b.
 
 - [x] **F.1 Console greeting** — A friendly message for people who open DevTools: an ASCII "SA", an "Open to
   work" line with a link to LinkedIn, and a line with a link to the GitHub profile (no repo link: the repo was
-  private when F.1 was built; a repo link can be added once it's public, action item #11).
+  private when F.1 was built; a repo link can be added once it's public, action item #11). The repo link was added
+  in Task 2.27: a `Source code:` line right after the GitHub line.
   - Decided: no red "self-XSS" warning. The site has no accounts or sessions to steal, and the audience is
     engineers, so a warning would only be noise.
   - Depends on: 2.16.
@@ -2163,7 +2220,8 @@ Note: the `>_` favicon for terminal view was done as Task 2.21b.
       - **`LAUNCH_DATE`** in `src/lib/site.ts`, empty for now (an invalid value fails the build). Set at 4.2 (noted
         there).
       - **The doodles depend on the daily scheduled build.** If it stops (see 4.2b, GitHub's 60-day rule for public
-        repos), the doodle of the last build stays up and new ones never come.
+        repos), the doodle of the last build stays up and new ones never come. The watchdog from 2.27 (4.2b) opens a
+        reminder issue before that happens.
     - **Where:** `src/components/Doodle.astro`, at the right end of the Hero's profile-icon row at every width (`ml-auto`
       plus at least 24px from the icons). The bubble opens below it, right-aligned, under the Hero.
       - Dots: the Hero grid's 2px radius on a 6px pitch, `--text-muted` (the token `--hero-dot` is mixed from, at full
@@ -2513,11 +2571,13 @@ Note: the `>_` favicon for terminal view was done as Task 2.21b.
   - Note (from F.4): set `LAUNCH_DATE` in `src/lib/site.ts` (YYYY-MM-DD) to the launch day, which turns on the
     launch-day doodle on that date every year.
 
-- [ ] **4.2b Keep the daily build alive** — Once the repo is public (action item #11), GitHub disables scheduled
+- [x] **4.2b Keep the daily build alive** — Once the repo is public (action item #11), GitHub disables scheduled
   workflows after 60 days without repository activity. A quiet period would then stop the daily build silently: no
   doodles (F.4) and no project refresh. Handle it before or at launch: a check, a reminder or a keepalive, decided
   then (from F.4).
   - Depends on: the repo going public (#11).
+  - **Done early, in Task 2.27 (2026-11-28):** a watchdog workflow that opens a reminder issue. No keepalive. The
+    decision and its reasons are in 2.27.
 
 - [ ] **4.2a (optional) Lighthouse CI** — `@lhci/cli` in GitHub Actions with score thresholds, so a regression fails
   the build.
@@ -2533,5 +2593,6 @@ Note: the `>_` favicon for terminal view was done as Task 2.21b.
   - Making the repo public and branch protection on `main` moved out of this task (in 2.4c) to
     "Things the user needs to do" #11–#12, done at Task 2.16 once the MVP is live (decided in 2.5). The earlier
     "require the `build` check before merging" was dropped: a required status check blocks direct pushes
-    to `main`, which amounts to required PRs; the deploy is already gated by CI.
+    to `main`, which amounts to required PRs; the deploy is already gated by CI. (Since 2.17 a PR and the `build`
+    check are required on purpose. #11 and #12 were done on 2026-11-26, recorded in 2.27.)
   - Depends on: 4.2.

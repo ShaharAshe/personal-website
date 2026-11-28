@@ -699,7 +699,7 @@ No `'unsafe-inline'` and no `'unsafe-eval'`, neither for scripts nor for styles.
 
 ### 13.3 CI/CD (GitHub Actions)
 
-**One workflow, four triggers:**
+**One workflow, four triggers** (plus the small watchdog workflow below):
 | Trigger | When | Why |
 |---|---|---|
 | `push` to `main` | On every change | A regular deploy |
@@ -721,7 +721,9 @@ No `'unsafe-inline'` and no `'unsafe-eval'`, neither for scripts nor for styles.
    itself, served by `wrangler dev` with the real headers. If they fail there's no deploy, and the report is kept as an artifact for 7 days
 9. **Only on `main`** (push, schedule, manual run): Deploy to Cloudflare
 
-**The daily build:** scheduled for 03:17 UTC, but GitHub sometimes starts it hours later (in November 2026 at about 11:00 UTC). The doodles are shown from the day before to the day after, so the delay doesn't miss them. **The 60-day rule:** on a public repo GitHub turns off scheduled workflows after 60 days with no activity in the repo, so a quiet period would silently stop the daily build (no doodles and no project updates); this will be handled before or at launch (Task 4.2b in plan.md).
+**The daily build:** scheduled for 03:17 UTC, but GitHub sometimes starts it hours later (in November 2026 at about 11:00 UTC). The doodles are shown from the day before to the day after, so the delay doesn't miss them. **The 60-day rule:** on a public repo GitHub turns off scheduled workflows after 60 days with no activity in the repo, so a quiet period would silently stop the daily build (no doodles and no project updates).
+
+**The watchdog (Task 4.2b, done in 2.27):** a second, small workflow (`daily-build-watch.yml`, job `watch`) runs daily. It opens a GitHub issue that @mentions the owner, so GitHub notifies them, once `main` has gone 45 days without a commit or as soon as `deploy.yml` isn't active, and closes it once both are fine again. The fix is to merge a real PR, which resets the 60-day window, or to re-enable the workflow by hand. It never commits and never re-enables anything itself: GitHub doesn't document that calling the enable endpoint resets the timer, and the best-known keepalive action was disabled by GitHub for a terms-of-service violation. Its token gets only `contents: read`, `actions: read` and `issues: write`. It falls under the same rule itself, but fires at day 45. A PR that changes it runs it as a dry run.
 
 **The e2e step locally on Linux (Task 2.20):** `npm run test:e2e:linux` runs step 8 in Docker (the official Playwright image at the project's version, CI's fonts, `CI=true`) against the build made on Windows, because fonts and text layout differ between the two systems and a Linux-only failure used to cost a push and a CI run. It's a local mirror, not a replacement: CI's Linux run stays the gate.
 
@@ -741,7 +743,7 @@ The top level only, one line per folder. File-level details are in the directory
 ```
 ./
 ├── CLAUDE.md, README.md, astro.config.mjs, wrangler.jsonc   # instructions, setup, Astro and Cloudflare config
-├── .github/workflows/       # deploy.yml: build, checks, e2e, deploy from main only
+├── .github/workflows/       # deploy.yml: build, checks, e2e, deploy from main only; daily-build-watch.yml
 ├── .githooks/               # pre-commit (phone check) + pre-push (refuses pushes to main)
 ├── docs/                    # this design doc + plan.md (the task list and status)
 ├── public/                  # _headers template, OG image, site icons
@@ -753,7 +755,8 @@ The top level only, one line per folder. File-level details are in the directory
 │   ├── csp/                 # writes the CSP with hashes into dist/_headers
 │   ├── ctf/                 # adds the CTF's X-Clue rule to dist/_headers (F.2)
 │   ├── doodles/             # doodle builds and screenshots, the guard on dist/ (F.4)
-│   └── git/                 # hook installer + pre-push policy
+│   ├── git/                 # hook installer + pre-push policy
+│   └── ci/                  # the daily build's watchdog (4.2b)
 ├── src/
 │   ├── data/                # resume.yaml ⭐ + schemas (projects.json generated, not in git)
 │   ├── lib/                 # validated data for components (resume, projects, seo, theme…)
