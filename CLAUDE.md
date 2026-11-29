@@ -90,7 +90,9 @@ scripts/checks/             site checks (npm run check:site) + the pre-commit ph
 .githooks/                  pre-commit (phone check) + pre-push (refuses pushes to main); npm ci points
                             core.hooksPath here (scripts/git/install-hooks.ts)
 scripts/git/                hook installer + the pre-push logic (push-policy.ts)
-.github/workflows/          deploy.yml (PRs, push to main, daily schedule, manual; deploys only from main)
+.github/workflows/          deploy.yml (PRs, push to main, daily schedule, manual; deploys only from main);
+                            daily-build-watch.yml (4.2b: reminder issue before the 60-day rule stops the schedule)
+scripts/ci/                 the daily build's watchdog: decide() + GitHub API calls (unit-tested), and its CLI
 ```
 
 ## Hard rules

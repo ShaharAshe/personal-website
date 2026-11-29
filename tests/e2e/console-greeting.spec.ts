@@ -11,7 +11,7 @@ import { expect, test } from './fixtures.ts';
 import { OPEN_TO_WORK_LABEL, SA_ASCII, linkedinProfileUrl } from '../../src/lib/console-greeting.ts';
 import { githubProfileUrl } from '../../src/lib/projects-section.ts';
 import { getResume } from '../../src/lib/resume.ts';
-import { OPEN_TO_WORK } from '../../src/lib/site.ts';
+import { OPEN_TO_WORK, SOURCE_REPO_URL } from '../../src/lib/site.ts';
 import { unexpectedConsoleProblems, type ConsoleEntry } from './console-problems.ts';
 import { cspViolations, watchSecurityErrors } from './helpers.ts';
 
@@ -52,6 +52,8 @@ for (const { label, path, is404 } of [
     expect(greeting!.type()).toBe('log');
     const text = greeting!.text();
     expect(text).toContain(SA_ASCII[0]);
+    // The repo link (Task 2.27), in both flag states.
+    expect(text).toContain(SOURCE_REPO_URL);
     // The "Open to work" line (with the LinkedIn link) is there only while the flag is on.
     expect(text.includes(OPEN_TO_WORK_LABEL)).toBe(OPEN_TO_WORK);
     expect(text.includes(LINKEDIN)).toBe(OPEN_TO_WORK);

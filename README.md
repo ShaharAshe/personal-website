@@ -318,10 +318,17 @@ Without the GitHub CLI (`gh`), open the "Create a pull request" link that `git p
 **Enforcement.**
 
 - **On GitHub:** a ruleset on `main` requires a pull request, a passing `build` check and an up-to-date branch,
-  and blocks force pushes and deletion. GitHub enforces rulesets on a private repo only on a paid plan, so it
-  takes effect when the repo goes public.
+  and blocks force pushes and deletion. It's enforced since the repo went public (2026-11-26).
 - **Locally, always:** the pre-push hook (see [Git hooks](#running-locally)) refuses a push to `main`.
 - **Not affected:** CI and the scheduled run never push, so neither the hook nor the ruleset touches them.
+
+**Keeping the daily build alive.** GitHub turns off scheduled workflows in a public repo after 60 days without
+activity. The watchdog workflow (`.github/workflows/daily-build-watch.yml`, logic in `scripts/ci/`) runs daily. It
+opens a `[daily build]` issue that @mentions the owner once `main` has gone 45 days without a commit, or as soon as
+`deploy.yml` isn't active. Merging any real PR fixes the first, and re-enabling the workflow (Actions → Build and
+deploy → Enable workflow, or `gh workflow enable deploy.yml`) fixes the second. The issue closes itself on the next run.
+To try it by hand: `gh workflow run daily-build-watch.yml -f dry_run=true` (reads and decides only), or
+`-f threshold_days=0` to open a test issue. A PR that changes the watchdog runs it as a dry run.
 
 ## Project docs
 
