@@ -1925,6 +1925,48 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
       3. `gh run list --workflow daily-build-watch.yml` shows the scheduled runs from the next day on.
       4. The user confirms the test issue's notification reached them (email or GitHub notifications).
 
+- [x] **2.28 A `/site-health` skill for Claude Code** — One read-only command that reports OK / WARN / FAIL for
+  everything that can break the site without anyone noticing. Prompted by 2026-11-28: GitHub's automated anti-spam
+  system flagged the account for about 15 hours. Logged in, everything looked normal. Logged out, the profile and the
+  repo were 404, PRs started no workflows, and the Actions API listed 0 runs. None of the existing tools warned.
+  - Depends on: 2.27 (the watchdog, whose 60-day math it reuses).
+  - Files: `.claude/skills/site-health/SKILL.md` (new), `scripts/health/site-health.ts` and
+    `scripts/health/check-site-health.ts` (new), `tests/site-health.test.ts` (new), `package.json` (`health`),
+    `README.md`, `CLAUDE.md` (commands, directory map), `docs/design-doc.md` §14, this file.
+  - **Done (2026-11-29).**
+    - **A tested helper, not shell commands in the skill.** `npm run health` runs
+      `scripts/health/check-site-health.ts`. The skill only runs it and shows the report. Why: it works the same in
+      cmd, PowerShell and Git Bash (no jq, no `date`). The 60-day check imports `daysSince`, `inactivityDeadline`,
+      `dayCount`, `DEFAULT_THRESHOLD_DAYS` and `INACTIVITY_LIMIT_DAYS` from `scripts/ci/daily-build-watch.ts`. All
+      output goes through one masker. Every case is unit-tested with an injected `fetch` and `exec`.
+    - **The 22 checks:** branch, working tree, `main` against `origin/main` (`git ls-remote`, not `git fetch`, so
+      nothing in `.git` changes), Node against `engines` and `.nvmrc`, `npm audit`, `npm outdated` (WARN only for a
+      package a major behind), Dependabot / secret scanning / code scanning alerts (counts and package names only; code
+      scanning not set up is OK), the last 5 `deploy.yml` runs (0 runs is a FAIL: the 2026-11-28 symptom), the last
+      scheduled build (FAIL if failed or over 36 h old, WARN over 12 h after its cron time, which is read from
+      `deploy.yml`), `deploy.yml`'s state, the watchdog's last run and its decision line, the 60-day rule, the profile
+      and the repo **without a token** (a 404 is a FAIL, "account flagged?"), visibility and Issues, the `protect-main`
+      ruleset and its rules, Actions enabled, read-only workflow permissions with no PR approval, the live site (`/`,
+      `/resume`, `/resume.pdf` as a PDF, and a 404; the base URL is parsed from `astro.config.mjs`), and open
+      `[daily build]` issues.
+    - **Read-only by construction:** GitHub API calls are GET only, only to `https://api.github.com`, with
+      `redirect: 'manual'`. The job log's redirect to a storage host is fetched without the token. Commands run only
+      from an allow-list. A missing token, a 401/403/404, a missing tool, a timeout (15 s) or a network error is a WARN
+      with the reason, and the other checks still run.
+    - **Secrets (decided in review):** no `--env-file`. Only the `CV_PHONE` line of `.env` is read, into memory, for
+      the masker. Child processes (git, npm, `gh auth token`) get an env without `GITHUB_TOKEN`, `GH_TOKEN`,
+      `CV_PHONE`, `CLOUDFLARE_*` or any `*_TOKEN` / `*_SECRET` / `*_KEY`. git also gets `GIT_TERMINAL_PROMPT=0` and
+      `GCM_INTERACTIVE=never`, so `ls-remote` can't open a login window. The token comes from `GITHUB_TOKEN` /
+      `GH_TOKEN` or `gh auth token`. The masker replaces it, the phone (in any format, by its last 9 digits), any
+      email, and anything shaped like a GitHub token.
+    - **Decided (user, 2026-11-29):** the helper lives in `scripts/health/`, not `scripts/ci/`, so a change to it
+      doesn't trigger the watchdog's PR dry run. It has an npm script. The skill runs only when typed
+      (`disable-model-invocation: true`). It offers `npm run test:live` but doesn't run it.
+    - First real run (2026-11-29): 20 OK, 2 WARN (this task's uncommitted files; `js-yaml` and `typescript` are a
+      major behind), 0 FAIL.
+    - Tests: `npm test` 761 → 805 (`tests/site-health.test.ts`, 44 new). e2e 454 → 454 on Windows and on Linux. No
+      spec, site, CSP or workflow change.
+
 ## Fun (after MVP)
 
 Small extras for curious visitors, added after the MVP is live (2.16) and before Milestone 3. None of them
