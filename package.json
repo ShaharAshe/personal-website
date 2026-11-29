@@ -21,6 +21,7 @@
     "screenshots:doodles": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/doodles/screenshots.ts",
     "test:live": "playwright test --config=playwright.live.config.ts --project=live",
     "screenshots:live": "playwright test --config=playwright.live.config.ts --project=live-screenshots",
+    "health": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/health/check-site-health.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

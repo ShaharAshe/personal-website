@@ -55,6 +55,8 @@ These npm scripts must exist and keep working (create them during scaffolding):
 - `npm run test:live`: live smoke run, a read-only subset of the e2e specs against the deployed site
   (`playwright.live.config.ts`, base URL = astro's `site`; analytics blocked by `tests/e2e/fixtures.ts`)
 - `npm run screenshots:live`: the same review screenshots, taken from the deployed site
+- `npm run health`: read-only health report (OK / WARN / FAIL) of the repo, CI, GitHub settings, anonymous public
+  visibility and the live site (Task 2.28); `/site-health` in Claude Code runs it. It never writes anything
 
 ## Directory map
 
@@ -93,6 +95,9 @@ scripts/git/                hook installer + the pre-push logic (push-policy.ts)
 .github/workflows/          deploy.yml (PRs, push to main, daily schedule, manual; deploys only from main);
                             daily-build-watch.yml (4.2b: reminder issue before the 60-day rule stops the schedule)
 scripts/ci/                 the daily build's watchdog: decide() + GitHub API calls (unit-tested), and its CLI
+scripts/health/             npm run health: read-only checks (unit-tested, injected fetch/exec, GET only, command
+                            allow-list, secrets masked) + its CLI; reuses the watchdog's 60-day math
+.claude/skills/site-health/ /site-health: runs npm run health and shows the report (user-invoked only, read-only)
 ```
 
 ## Hard rules

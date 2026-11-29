@@ -216,6 +216,7 @@ nothing. To run the same check by hand: `npm run check:staged`.
 | `npm run screenshots:doodles` | Review screenshots of every doodle (375px and 1280px, dark, light and terminal view, closed and with the bubble open), building `dist-doodle/` for each in turn |
 | `npm run test:live` | Live smoke run: a read-only subset of the e2e specs against the deployed site (`playwright.live.config.ts`) |
 | `npm run screenshots:live` | The same review screenshots, taken from the deployed site |
+| `npm run health` | Read-only health report (OK / WARN / FAIL): local repo, Node, npm audit/outdated, GitHub security alerts, CI runs and the daily build, the watchdog, the 60-day rule, anonymous public visibility of the profile and repo, repo settings, the live site. Uses `gh auth token` for the GitHub API. In Claude Code: `/site-health` |
 | `npm run check` | On an existing build: `astro check` → lint → `npm test` → site checks → format check |
 | `npm run check:site` | Site checks: no phone in `dist/` or tracked files, phone present in the published PDF, no email in `dist/` |
 | `npm run check:staged` | The pre-commit check: no `CV_PHONE` number in staged changes (fails if `CV_PHONE` isn't set) |
@@ -329,6 +330,11 @@ opens a `[daily build]` issue that @mentions the owner once `main` has gone 45 d
 deploy → Enable workflow, or `gh workflow enable deploy.yml`) fixes the second. The issue closes itself on the next run.
 To try it by hand: `gh workflow run daily-build-watch.yml -f dry_run=true` (reads and decides only), or
 `-f threshold_days=0` to open a test issue. A PR that changes the watchdog runs it as a dry run.
+
+**Checking everything at once.** `npm run health` (or `/site-health` in Claude Code) prints a read-only report of
+the repo, CI, the daily build and the watchdog, GitHub settings and alerts, and the live site. It also checks that the
+profile and the repo load for logged-out visitors, without a token, because GitHub's anti-spam system once hid both
+for about 15 hours while everything looked normal to the logged-in owner (2026-11-28). It never changes anything.
 
 ## Project docs
 
