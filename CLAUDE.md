@@ -57,6 +57,9 @@ These npm scripts must exist and keep working (create them during scaffolding):
 - `npm run screenshots:live`: the same review screenshots, taken from the deployed site
 - `npm run health`: read-only health report (OK / WARN / FAIL) of the repo, CI, GitHub settings, anonymous public
   visibility and the live site (Task 2.28); `/site-health` in Claude Code runs it. It never writes anything
+- `npm run deps:report`: read-only dependency report for `/deps-fix` (Task 2.29): preconditions, Dependabot alerts,
+  a secret-scanning count, npm audit/outdated, chains, fixed versions, install commands that keep the version style;
+  `-- --lock-diff` lists packages an update added or duplicated. It never installs or writes anything
 
 ## Directory map
 
@@ -96,8 +99,11 @@ scripts/git/                hook installer + the pre-push logic (push-policy.ts)
                             daily-build-watch.yml (4.2b: reminder issue before the 60-day rule stops the schedule)
 scripts/ci/                 the daily build's watchdog: decide() + GitHub API calls (unit-tested), and its CLI
 scripts/health/             npm run health: read-only checks (unit-tested, injected fetch/exec, GET only, command
-                            allow-list, secrets masked) + its CLI; reuses the watchdog's 60-day math
+                            allow-list, secrets masked) + its CLI; reuses the watchdog's 60-day math. Also
+                            deps-report.ts (npm run deps:report, read-only, reuses site-health's client/masker)
 .claude/skills/site-health/ /site-health: runs npm run health and shows the report (user-invoked only, read-only)
+.claude/skills/deps-fix/    /deps-fix: plans and applies dependency fixes the 2.26 way, only what the user approves
+                            (user-invoked only; never commits, pushes or dismisses alerts)
 ```
 
 ## Hard rules

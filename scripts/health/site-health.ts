@@ -131,10 +131,18 @@ export class CommandFailedError extends Error {
 
 export type RunCommand = (...command: string[]) => Promise<ExecResult>;
 
-/** Runs only ALLOWED_COMMANDS, with childEnv() (plus NO_PROMPT_ENV for git) and a timeout. */
-export function commandRunner(exec: Exec, env: Env, timeoutMs = REQUEST_TIMEOUT_MS): RunCommand {
+/**
+ * Runs only the commands on the allow-list (ALLOWED_COMMANDS unless another list is given, as the dependency report
+ * does), with childEnv() (plus NO_PROMPT_ENV for git) and a timeout.
+ */
+export function commandRunner(
+  exec: Exec,
+  env: Env,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  allowList: readonly (readonly string[])[] = ALLOWED_COMMANDS,
+): RunCommand {
   return async (...command) => {
-    const allowed = ALLOWED_COMMANDS.some(
+    const allowed = allowList.some(
       (entry) => entry.length === command.length && entry.every((part, i) => part === command[i]),
     );
     const [name, ...args] = command;
@@ -332,14 +340,15 @@ async function apiMessage(response: Response): Promise<string> {
   }
 }
 
-interface GitHub {
+export interface GitHub {
   /** The raw response (no redirect is followed). */
   raw(endpoint: string): Promise<Response>;
   /** The JSON body of a 200; anything else throws HttpError. Each endpoint is fetched once per run. */
   json<T>(endpoint: string): Promise<T>;
 }
 
-function gitHub(fetchFn: typeof fetch, token: string | null, problem: string, timeoutMs: number): GitHub {
+/** A GET-only client for api.github.com (the token goes nowhere else, and no redirect is followed). */
+export function gitHub(fetchFn: typeof fetch, token: string | null, problem: string, timeoutMs: number): GitHub {
   const cache = new Map<string, Promise<unknown>>();
 
   async function raw(endpoint: string): Promise<Response> {
@@ -405,7 +414,8 @@ const TOKEN_TODO = 'Run gh auth login (read access is enough), then run the repo
 const PERMISSION_TODO =
   "Check the token's scopes with gh auth status. This check needs read access to that setting; skip it if that's expected.";
 
-function describeError(error: unknown): Outcome {
+/** An error as a WARN with its reason and what to do: a check that can't run never stops the others. */
+export function describeError(error: unknown): Outcome {
   if (error instanceof NoTokenError) return { status: 'WARN', detail: error.message, todo: TOKEN_TODO };
   if (error instanceof HttpError) {
     if (error.status === 401) return { status: 'WARN', detail: `${error.message}: token rejected`, todo: TOKEN_TODO };
@@ -562,9 +572,13 @@ async function checkNode({ nodeVersion, engines, nvmrc }: Context): Promise<Outc
   return { status: 'OK', detail: `${nodeVersion} (engines "${engines}", .nvmrc ${nvmrc.trim()})` };
 }
 
-const SEVERITIES = ['critical', 'high', 'moderate', 'medium', 'low', 'info'] as const;
+export const SEVERITIES = ['critical', 'high', 'moderate', 'medium', 'low', 'info'] as const;
 
-function severityText(counts: Record<string, number>): string {
+/** The dependency fixes go through /deps-fix (Task 2.29). This report only points there; it never runs it. */
+export const DEPS_FIX_TODO = 'Run /deps-fix on a task branch (or npm run deps:report for the details).';
+
+/** "2 high, 1 low" */
+export function severityText(counts: Record<string, number>): string {
   return SEVERITIES.filter((level) => (counts[level] ?? 0) > 0)
     .map((level) => `${counts[level]} ${level}`)
     .join(', ');
@@ -592,7 +606,7 @@ async function checkAudit({ run }: Context): Promise<Outcome> {
   return {
     status: serious ? 'FAIL' : 'WARN',
     detail: `${total} ${total === 1 ? 'vulnerability' : 'vulnerabilities'} (${severityText(counts)})`,
-    todo: 'Run npm audit for the details, then fix them in a task (as in 2.26), not with npm audit fix.',
+    todo: `${DEPS_FIX_TODO} Never npm audit fix.`,
   };
 }
 
@@ -625,7 +639,7 @@ async function checkOutdated({ run }: Context): Promise<Outcome> {
   return {
     status: 'WARN',
     detail: `${names.length} outdated, ${behindMajor.length} behind a major: ${listed}${more}`,
-    todo: 'Plan a dependency task for the major updates (no new dependencies without asking).',
+    todo: `${DEPS_FIX_TODO} Majors need their own yes there.`,
   };
 }
 
@@ -650,7 +664,7 @@ async function checkDependabot({ github }: Context): Promise<Outcome> {
   return {
     status: serious ? 'FAIL' : 'WARN',
     detail: `${alerts.length} open (${severityText(counts) || 'severity unknown'}): ${[...packages].sort().join(', ')}`,
-    todo: 'Review them under Security → Dependabot, then fix them in a task (as in 2.26).',
+    todo: DEPS_FIX_TODO,
   };
 }
 
