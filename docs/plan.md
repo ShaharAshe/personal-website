@@ -1967,6 +1967,52 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
     - Tests: `npm test` 761 → 805 (`tests/site-health.test.ts`, 44 new). e2e 454 → 454 on Windows and on Linux. No
       spec, site, CSP or workflow change.
 
+- [x] **2.29 A `/deps-fix` skill for Claude Code** — `/site-health` reports dependency problems but never fixes them,
+  and Dependabot security-update PRs are off on purpose. `/deps-fix` is the separate tool that fixes them, under the
+  user's control, following the 2.26 process: read the alerts, check reachability, propose a plan, wait for approval,
+  update, verify, hand over the commit commands.
+  - Depends on: 2.28 (its GitHub client, token handling, command allow-list and masker are reused).
+  - Files: `.claude/skills/deps-fix/SKILL.md` (new), `scripts/health/deps-report.ts`, `scripts/health/check-deps.ts`
+    and `scripts/health/exec.ts` (new), `tests/deps-report.test.ts` (new), `scripts/health/site-health.ts`,
+    `scripts/health/check-site-health.ts`, `tests/site-health.test.ts`, `package.json` (`deps:report`), `README.md`,
+    `CLAUDE.md` (commands, directory map), `docs/design-doc.md` §14, this file.
+  - **Done (2026-11-30).**
+    - **The helper, `npm run deps:report`** (read-only): preconditions (a `task/*` branch, a clean tree,
+      `node_modules`), open Dependabot alerts, open secret-scanning alerts as a count only, `npm audit`,
+      `npm outdated`, and one `npm ls --all --json` for the chains. Findings are merged by GHSA across Dependabot and
+      npm audit: installed copies (marked vulnerable from the alert's range), fixed version (or "no fix yet"), npm
+      audit's parent fix, a `dev-only` / `prod-dep` hint (from where each chain starts in `package.json`), flags
+      (`direct`, `major`, `no-fix`) and an "Install as" command. Packages behind a major get their own table. Exit 1
+      when a precondition fails.
+    - **Version style kept** (`installCommand()`, user addition): an exact pin gets `npm install --save-exact`, a
+      caret keeps its caret (plain `npm install`; there's no `.npmrc`), anything else (tilde, range, tag) is "ask". A
+      test checks that every spec in the real `package.json` is caret or exact.
+    - **`--lock-diff`:** HEAD's `package-lock.json` (`git show`, allow-listed) against the working file. New packages
+      or new duplicate copies print STOP, and the skill asks (hard rule 5; the duplicate `vite` and the new
+      `@isaacs/nonrecursive-glob-match` of 2.26 are the test cases).
+    - **Reused, not copied:** `site-health.ts` now exports `gitHub()`, `describeError()`, `SEVERITIES`,
+      `severityText()`, and `commandRunner()` takes an optional allow-list (default unchanged). The report has its own
+      list: two git reads, `git show HEAD:package-lock.json`, `npm audit/outdated/ls --json`, `gh auth token`. The
+      spawn code moved from `check-site-health.ts` to `exec.ts`, shared by both CLIs. Summaries are masked before
+      they're cut to 80 characters, so no fragment of a secret is left.
+    - **The skill:** user-invoked only (`disable-model-invocation: true`); only the report is pre-approved
+      (`allowed-tools`), so `npm ci`, `npm install` and every edit still prompt. Steps a–g as asked. Majors and
+      overrides each need their own yes in the question tabs.
+    - **Decided (user, 2026-11-30):** a tested helper with an npm script; overrides only as a last resort (no in-major
+      bump of a direct dependency brings the fix), listed separately, each with its own yes. This loosens 2.26's
+      "no overrides", which was that task's rule. New lockfile packages or copies after an update: stop and ask.
+    - **One direction only:** the Dependabot, `npm audit` and `npm outdated` lines of `npm run health` now say "Run
+      /deps-fix on a task branch (or npm run deps:report for the details)" when they're WARN or FAIL. `/site-health`
+      stays read-only and user-invoked, and `/deps-fix` doesn't run it at the start (step f runs `npm run health`).
+    - **Dry run (2026-11-30, today's dependencies):** branch OK, `node_modules` OK, working tree FAIL (this task's
+      files, expected). 0 Dependabot alerts, 0 secret-scanning alerts, 0 `npm audit` vulnerabilities, so no findings
+      and nothing to analyze for reachability. 16 outdated: `js-yaml` 4.3.2 → 5.5.0 and `typescript` 6.0.3 → 7.0.2
+      behind a major (both devDependencies), 14 within their major. `--lock-diff`: nothing new. No change made.
+    - `npm run health` after the change: 20 OK, 2 WARN (this task's files; `js-yaml` and `typescript` a major
+      behind, the same as at 2.28), 0 FAIL.
+    - Tests: `npm test` 805 → 828 (`tests/deps-report.test.ts`, 22 new; `tests/site-health.test.ts`, 1 new). e2e
+      454 → 454 on Windows and on Linux. No spec, site, CSP or workflow change, so no `--repeat-each` run.
+
 ## Fun (after MVP)
 
 Small extras for curious visitors, added after the MVP is live (2.16) and before Milestone 3. None of them

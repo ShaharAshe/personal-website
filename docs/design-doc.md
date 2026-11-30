@@ -757,7 +757,7 @@ The top level only, one line per folder. File-level details are in the directory
 │   ├── doodles/             # doodle builds and screenshots, the guard on dist/ (F.4)
 │   ├── git/                 # hook installer + pre-push policy
 │   ├── ci/                  # the daily build's watchdog (4.2b)
-│   └── health/              # read-only health report: npm run health, /site-health (2.28)
+│   └── health/              # read-only reports: npm run health, /site-health (2.28); deps:report, /deps-fix (2.29)
 ├── src/
 │   ├── data/                # resume.yaml ⭐ + schemas (projects.json generated, not in git)
 │   ├── lib/                 # validated data for components (resume, projects, seo, theme…)

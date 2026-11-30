@@ -1,0 +1,600 @@
+// The read-only dependency report behind /deps-fix (Task 2.29; scripts/health/deps-report.ts), through a fake fetch
+// and a fake exec: no alerts; an alert with a fix, with no fix yet, on a dev-only package and on a prod dependency; a
+// major bump; a 403 on an alert endpoint (a WARN, and the rest still runs); secret scanning as a count only; the
+// preconditions; the install command that keeps package.json's version style; the lockfile diff; the command
+// allow-list and a secret-free child env; the token only to api.github.com; and no token, phone or email in the output.
+// Nothing here logs page text or the email.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  DEPS_ALLOWED_COMMANDS,
+  behindMajor,
+  findCopies,
+  formatDepsReport,
+  formatLockDiff,
+  inRange,
+  installCommand,
+  lockDiff,
+  runDepsReport,
+  runLockDiff,
+  scopeHint,
+  type DepsOptions,
+  type LsNode,
+  type PackageJson,
+} from '../scripts/health/deps-report.ts';
+import {
+  CommandNotAllowedError,
+  REPO,
+  commandRunner,
+  makeMasker,
+  type Exec,
+  type ExecResult,
+} from '../scripts/health/site-health.ts';
+
+const ROOT = path.join(import.meta.dirname, '..');
+
+// Fakes only: none of these is a real token, phone or address.
+const TOKEN = 'ghp_FAKEfakeFAKEfake0123456789abcdefABCD';
+const PHONE = '+972 55-555-0199';
+const EMAIL = 'someone@example.com';
+const API = `https://api.github.com/repos/${REPO}`;
+const DEPENDABOT = `${API}/dependabot/alerts?state=open&per_page=100`;
+const SECRETS = `${API}/secret-scanning/alerts?state=open&per_page=100`;
+const UNDICI = 'GHSA-aaaa-bbbb-cccc';
+const MINIMATCH = 'GHSA-dddd-eeee-ffff';
+const VITE = 'GHSA-gggg-hhhh-iiii';
+
+const PACKAGE_JSON: PackageJson = {
+  dependencies: { astro: '^7.4.7', react: '^19.3.1' },
+  devDependencies: {
+    wrangler: '^4.153.0',
+    eslint: '^10.15.0',
+    'typescript-eslint': '^8.73.0',
+    'pinned-tool': '1.2.3',
+    'tilde-tool': '~2.0.0',
+  },
+};
+
+const TREE: LsNode = {
+  version: '0.0.1',
+  dependencies: {
+    astro: { version: '7.4.7', dependencies: { vite: { version: '8.3.5' } } },
+    react: { version: '19.3.1' },
+    wrangler: {
+      version: '4.153.0',
+      dependencies: { miniflare: { version: '5.0.0', dependencies: { undici: { version: '7.29.1' } } } },
+    },
+    eslint: { version: '10.15.0', dependencies: { minimatch: { version: '10.2.6' } } },
+    'typescript-eslint': { version: '8.73.0', dependencies: { minimatch: { version: '10.2.6' } } },
+    'pinned-tool': { version: '1.2.3' },
+    'tilde-tool': { version: '2.0.1' },
+  },
+};
+
+// --- fakes ---
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+const ok = (stdout: string, code = 0): ExecResult => ({ code, stdout, stderr: '' });
+
+const cleanAudit = {
+  vulnerabilities: {},
+  metadata: { vulnerabilities: { low: 0, moderate: 0, high: 0, critical: 0 } },
+};
+
+function alert(
+  ghsa: string,
+  name: string,
+  severity: string,
+  range: string,
+  patched: string | null,
+  scope = 'development',
+) {
+  return {
+    number: 1,
+    dependency: { package: { name }, scope, relationship: 'transitive', manifest_path: 'package-lock.json' },
+    security_advisory: { ghsa_id: ghsa, summary: `problem in ${name}`, severity },
+    security_vulnerability: {
+      severity,
+      package: { name },
+      vulnerable_version_range: range,
+      first_patched_version: patched === null ? null : { identifier: patched },
+    },
+  };
+}
+
+interface Recorded {
+  url: string;
+  method: string;
+  auth: string | null;
+  redirect: string | undefined;
+}
+
+interface ExecCall {
+  line: string;
+  env: Record<string, string>;
+}
+
+const PARENT_ENV = {
+  PATH: '/usr/bin',
+  GITHUB_TOKEN: TOKEN,
+  GH_TOKEN: TOKEN,
+  CV_PHONE: PHONE,
+  CLOUDFLARE_API_TOKEN: 'cf-token',
+  NPM_TOKEN: 'npm-token',
+};
+
+function world() {
+  const routes = new Map<string, () => Response>([
+    [DEPENDABOT, () => json([])],
+    [SECRETS, () => json([])],
+  ]);
+  const commands = new Map<string, ExecResult>([
+    ['git rev-parse --abbrev-ref HEAD', ok('task/2-30-deps\n')],
+    ['git status --porcelain', ok('')],
+    ['npm audit --json', ok(JSON.stringify(cleanAudit))],
+    ['npm outdated --json', ok('')],
+    ['npm ls --all --json', ok(JSON.stringify(TREE))],
+  ]);
+  const requests: Recorded[] = [];
+  const execCalls: ExecCall[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    requests.push({
+      url,
+      method: init?.method ?? 'GET',
+      auth: new Headers(init?.headers).get('Authorization'),
+      redirect: init?.redirect,
+    });
+    return routes.get(url)?.() ?? json({ message: 'Not Found' }, 404);
+  }) as typeof fetch;
+  const exec: Exec = async (command, args, options) => {
+    const line = [command, ...args].join(' ');
+    execCalls.push({ line, env: options.env });
+    return commands.get(line) ?? { code: 1, stdout: '', stderr: 'unknown command' };
+  };
+  const mask = makeMasker({ tokens: [TOKEN], phones: [PHONE] });
+  async function report(overrides: Partial<DepsOptions> = {}) {
+    const result = await runDepsReport({
+      fetch: fakeFetch,
+      exec,
+      env: PARENT_ENV,
+      token: TOKEN,
+      packageJson: PACKAGE_JSON,
+      nodeModulesExists: true,
+      ...overrides,
+    });
+    const text = formatDepsReport(result, mask);
+    const line = (name: string) => {
+      const found = [...result.preconditions, ...result.sources].find((candidate) => candidate.name === name);
+      assert.ok(found, `no line named "${name}"`);
+      return found;
+    };
+    return { result, text, line };
+  }
+  return { routes, commands, requests, execCalls, report, exec };
+}
+
+const auditWith = (vulnerabilities: Record<string, unknown>, counts: Record<string, number>) =>
+  ok(
+    JSON.stringify({ vulnerabilities, metadata: { vulnerabilities: { low: 0, moderate: 0, high: 0, ...counts } } }),
+    1,
+  );
+
+const undiciAudit = {
+  undici: {
+    name: 'undici',
+    severity: 'high',
+    isDirect: false,
+    via: [
+      {
+        name: 'undici',
+        title: 'request smuggling',
+        url: `https://github.com/advisories/${UNDICI}`,
+        severity: 'high',
+        range: '>=7.0.0 <7.30.1',
+      },
+    ],
+    effects: ['miniflare'],
+    range: '7.0.0 - 7.30.0',
+    fixAvailable: { name: 'wrangler', version: '4.160.0', isSemVerMajor: false },
+  },
+  miniflare: {
+    name: 'miniflare',
+    severity: 'high',
+    isDirect: false,
+    via: ['undici'],
+    effects: ['wrangler'],
+    fixAvailable: { name: 'wrangler', version: '4.160.0', isSemVerMajor: false },
+  },
+};
+
+// --- the whole report ---
+
+test('no alerts: every line OK, no findings, nothing blocks a plan', async () => {
+  const { result, text } = await world().report();
+  assert.deepEqual(
+    [...result.preconditions, ...result.sources].filter((line) => line.status !== 'OK'),
+    [],
+  );
+  assert.deepEqual(result.findings, []);
+  assert.match(text, /No open Dependabot alerts or npm audit findings\./);
+  assert.match(text, /\| OK \| Dependabot alerts \| 0 open \|/);
+  assert.match(text, /\| OK \| Secret scanning alerts \| 0 open \|/);
+  assert.match(text, /\| OK \| npm audit \| 0 vulnerabilities \|/);
+  assert.match(text, /## Behind a major \(npm outdated\)\n\nNone\./);
+  assert.match(text, /Nothing blocks a plan\./);
+});
+
+test('an alert with a fix: merged with npm audit by GHSA, chain, vulnerable copy, parent fix with its command', async () => {
+  const w = world();
+  w.routes.set(DEPENDABOT, () => json([alert(UNDICI, 'undici', 'high', '>= 7.0.0, < 7.30.1', '7.30.1')]));
+  w.commands.set('npm audit --json', auditWith(undiciAudit, { high: 2 }));
+  const { result, text } = await w.report();
+  assert.equal(result.findings.length, 1);
+  const [finding] = result.findings;
+  assert.ok(finding);
+  assert.deepEqual(finding.sources, ['Dependabot', 'npm audit']);
+  assert.equal(finding.fixedIn, '7.30.1');
+  assert.deepEqual(finding.installed, [{ version: '7.29.1', vulnerable: true }]);
+  assert.deepEqual(finding.chains, ['wrangler › miniflare › undici@7.29.1']);
+  assert.equal(finding.scope, 'dev-only');
+  assert.deepEqual(finding.flags, []);
+  assert.equal(finding.fixVia, 'wrangler@4.160.0');
+  assert.equal(finding.installAs, 'npm install wrangler@4.160.0');
+  assert.deepEqual(result.through, ['miniflare (through undici)']);
+  assert.match(text, /Also flagged by npm audit through those: miniflare \(through undici\)\./);
+  assert.match(text, /\| 1 \| undici \| high \| GHSA-aaaa-bbbb-cccc: problem in undici \| Dependabot \+ npm audit \|/);
+});
+
+test('an alert with no fix yet: flagged no-fix, "no fix yet", no install command', async () => {
+  const w = world();
+  w.routes.set(DEPENDABOT, () => json([alert(UNDICI, 'undici', 'medium', '< 8.0.0', null)]));
+  const { result, text } = await w.report();
+  const [finding] = result.findings;
+  assert.ok(finding);
+  assert.deepEqual(finding.flags, ['no-fix']);
+  assert.equal(finding.fixedIn, null);
+  assert.equal(finding.installAs, null);
+  assert.match(text, /\| no fix yet \|/);
+});
+
+test('scope hints: a package only under devDependencies is dev-only; under a dependency it is prod-dep', async () => {
+  const w = world();
+  w.routes.set(DEPENDABOT, () =>
+    json([
+      alert(MINIMATCH, 'minimatch', 'medium', '>= 10.0.0, < 10.2.7', '10.2.7'),
+      alert(VITE, 'vite', 'low', '< 8.3.6', '8.3.6', 'runtime'),
+    ]),
+  );
+  const { result } = await w.report();
+  const byName = Object.fromEntries(result.findings.map((finding) => [finding.package, finding]));
+  assert.equal(byName.minimatch?.scope, 'dev-only');
+  assert.deepEqual(byName.minimatch?.chains, ['eslint › minimatch@10.2.6', 'typescript-eslint › minimatch@10.2.6']);
+  assert.equal(byName.vite?.scope, 'prod-dep');
+  assert.deepEqual(byName.vite?.chains, ['astro › vite@8.3.5']);
+  // Not installed: Dependabot's scope decides; without it, unknown.
+  assert.equal(scopeHint([], PACKAGE_JSON, 'development'), 'dev-only');
+  assert.equal(scopeHint([], PACKAGE_JSON, 'runtime'), 'prod-dep');
+  assert.equal(scopeHint([], PACKAGE_JSON), 'unknown');
+});
+
+test('a major bump: the fix is a major ahead of the vulnerable copy, or npm audit says isSemVerMajor', async () => {
+  const w = world();
+  w.routes.set(DEPENDABOT, () =>
+    json([
+      alert(MINIMATCH, 'minimatch', 'medium', '< 11.0.1', '11.0.1'),
+      alert(VITE, 'astro', 'high', '< 8.0.1', '8.0.1', 'runtime'),
+    ]),
+  );
+  const { result, text } = await w.report();
+  const byName = Object.fromEntries(result.findings.map((finding) => [finding.package, finding]));
+  assert.deepEqual(byName.minimatch?.flags, ['major']);
+  assert.deepEqual(byName.astro?.flags, ['direct', 'major']);
+  assert.equal(byName.astro?.installAs, 'npm install astro@8.0.1');
+  assert.match(text, /\| direct, major \| `npm install astro@8\.0\.1` \|/);
+
+  const audited = world();
+  audited.commands.set(
+    'npm audit --json',
+    auditWith(
+      {
+        undici: {
+          ...undiciAudit.undici,
+          fixAvailable: { name: 'wrangler', version: '5.0.0', isSemVerMajor: true },
+        },
+      },
+      { high: 1 },
+    ),
+  );
+  const [major] = (await audited.report()).result.findings;
+  assert.deepEqual(major?.flags, ['major']);
+  assert.equal(major?.installAs, 'npm install wrangler@5.0.0');
+});
+
+test('a 403 on the Dependabot endpoint is a WARN; the audit, outdated, secret count and tree still run', async () => {
+  const w = world();
+  w.routes.set(DEPENDABOT, () => json({ message: 'Resource not accessible by personal access token' }, 403));
+  w.commands.set('npm audit --json', auditWith(undiciAudit, { high: 2 }));
+  const { line, result, text } = await w.report();
+  assert.equal(line('Dependabot alerts').status, 'WARN');
+  assert.match(line('Dependabot alerts').detail, /HTTP 403.*missing permission/);
+  for (const name of ['Secret scanning alerts', 'npm audit', 'npm outdated', 'Dependency tree (npm ls)']) {
+    assert.equal(line(name).status, 'OK', name);
+  }
+  assert.deepEqual(
+    result.findings.map((finding) => [finding.package, finding.sources]),
+    [['undici', ['npm audit']]],
+  );
+  assert.match(text, /- WARN Dependabot alerts: Check the token's scopes/);
+});
+
+test('secret scanning: a FAIL with the count only, never what the alert holds; a 403 there is a WARN', async () => {
+  const w = world();
+  w.routes.set(SECRETS, () =>
+    json([
+      { secret_type: 'github_personal_access_token', secret: TOKEN, url: `mailto:${EMAIL}` },
+      { secret_type: 'other', secret: PHONE },
+    ]),
+  );
+  const { line, text } = await w.report();
+  assert.deepEqual([line('Secret scanning alerts').status, line('Secret scanning alerts').detail], ['FAIL', '2 open']);
+  assert.match(text, /rotate each leaked secret first/);
+  assert.ok(!text.includes('github_personal_access_token'));
+  for (const secret of [TOKEN, PHONE, EMAIL]) assert.ok(!text.includes(secret));
+
+  const forbidden = world();
+  forbidden.routes.set(SECRETS, () => json({ message: 'Forbidden' }, 403));
+  const result = await forbidden.report();
+  assert.equal(result.line('Secret scanning alerts').status, 'WARN');
+  assert.equal(result.line('Dependabot alerts').status, 'OK');
+});
+
+test('preconditions: main, a dirty tree and missing node_modules are FAILs with what to do', async () => {
+  const w = world();
+  w.commands.set('git rev-parse --abbrev-ref HEAD', ok('main\n'));
+  w.commands.set('git status --porcelain', ok(' M package.json\n?? x.ts\n'));
+  const { line, text } = await w.report({ nodeModulesExists: false });
+  assert.deepEqual([line('Branch').status, line('Branch').detail], ['FAIL', 'on main, not a task/* branch']);
+  assert.deepEqual(
+    [line('Working tree').status, line('Working tree').detail],
+    ['FAIL', '2 changed or untracked files'],
+  );
+  assert.equal(line('node_modules').status, 'FAIL');
+  assert.match(text, /- FAIL node_modules: Run npm ci \(never npm i\)/);
+  assert.match(text, /- FAIL Branch: Switch to a task branch first/);
+
+  const fix = world();
+  fix.commands.set('git rev-parse --abbrev-ref HEAD', ok('fix/something\n'));
+  assert.equal((await fix.report()).line('Branch').status, 'FAIL');
+});
+
+test('npm missing: audit, outdated and the tree are WARNs; Dependabot findings still show, "not installed"', async () => {
+  const w = world();
+  for (const command of ['npm audit --json', 'npm outdated --json', 'npm ls --all --json']) {
+    w.commands.set(command, { code: null, stdout: '', stderr: '', error: 'spawn npm ENOENT' });
+  }
+  w.routes.set(DEPENDABOT, () => json([alert(UNDICI, 'undici', 'high', '< 7.30.1', '7.30.1')]));
+  const { line, result, text } = await w.report();
+  for (const name of ['npm audit', 'npm outdated', 'Dependency tree (npm ls)']) {
+    assert.equal(line(name).status, 'WARN', name);
+    assert.match(line(name).detail, /spawn npm ENOENT/);
+  }
+  assert.equal(result.findings.length, 1);
+  assert.match(text, /\| not installed \|/);
+  assert.match(text, /\| \(none found\) \|/);
+});
+
+test('npm outdated: majors behind get their own table; the rest is one count line', async () => {
+  const w = world();
+  w.commands.set(
+    'npm outdated --json',
+    ok(
+      JSON.stringify({
+        typescript: { current: '6.0.3', wanted: '6.0.3', latest: '7.0.2' },
+        astro: { current: '7.4.7', wanted: '7.4.13', latest: '7.4.13' },
+        'js-yaml': { current: '4.3.2', wanted: '4.3.2', latest: '5.5.0' },
+      }),
+      1,
+    ),
+  );
+  const { line, result, text } = await w.report();
+  assert.equal(line('npm outdated').detail, '3 outdated, 2 behind a major');
+  assert.deepEqual(
+    result.outdated.filter(behindMajor).map((entry) => entry.name),
+    ['js-yaml', 'typescript'],
+  );
+  assert.match(text, /\| typescript \| 6\.0\.3 \| 6\.0\.3 \| 7\.0\.2 \| other \|/);
+  assert.match(text, /1 more outdated within their major/);
+});
+
+// --- version style ---
+
+test('installCommand keeps the version style: exact pin → --save-exact, caret → plain, anything else → ask', () => {
+  assert.equal(installCommand('pinned-tool', '1.2.4', '1.2.3'), 'npm install --save-exact pinned-tool@1.2.4');
+  assert.equal(installCommand('astro', '7.4.13', '^7.4.7'), 'npm install astro@7.4.13');
+  assert.equal(installCommand('@astrojs/react', '7.1.9', '^7.1.0'), 'npm install @astrojs/react@7.1.9');
+  assert.equal(installCommand('tilde-tool', '2.0.2', '~2.0.0'), null);
+  assert.equal(installCommand('x', '1.0.0', '>=1.0.0 <2'), null);
+  assert.equal(installCommand('x', '1.0.0', 'latest'), null);
+  assert.equal(installCommand('x', '1.0.0', undefined), null);
+  assert.equal(installCommand('x; rm -rf /', '1.0.0', '^1.0.0'), null);
+  assert.equal(installCommand('x', '1.0.0 && echo', '^1.0.0'), null);
+});
+
+test('in the report: a pinned direct dependency gets --save-exact; a tilde one says "ask"', async () => {
+  const w = world();
+  w.routes.set(DEPENDABOT, () =>
+    json([
+      alert('GHSA-pppp-pppp-pppp', 'pinned-tool', 'low', '< 1.2.4', '1.2.4'),
+      alert('GHSA-tttt-tttt-tttt', 'tilde-tool', 'low', '< 2.0.2', '2.0.2'),
+    ]),
+  );
+  const { result, text } = await w.report();
+  const byName = Object.fromEntries(result.findings.map((finding) => [finding.package, finding]));
+  assert.equal(byName['pinned-tool']?.installAs, 'npm install --save-exact pinned-tool@1.2.4');
+  assert.equal(byName['tilde-tool']?.installAs, null);
+  assert.match(text, /\| tilde-tool \|.*\| direct \| ask \|/);
+});
+
+test('the real package.json uses only caret or exact specs, so installCommand covers every direct dependency', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as PackageJson;
+  for (const [name, spec] of Object.entries({ ...pkg.dependencies, ...pkg.devDependencies })) {
+    assert.ok(installCommand(name, '99.0.0', spec), `${name}: "${spec}" needs a decision`);
+  }
+});
+
+// --- helpers ---
+
+test('inRange reads GitHub and npm audit ranges', () => {
+  assert.equal(inRange('7.29.1', '>= 7.0.0, < 7.30.1'), true);
+  assert.equal(inRange('7.30.1', '>= 7.0.0, < 7.30.1'), false);
+  assert.equal(inRange('7.30.0', '7.0.0 - 7.30.0'), true);
+  assert.equal(inRange('1.5.0', '<1.2.3 || >=1.4.0 <1.6.0'), true);
+  assert.equal(inRange('1.3.0', '<1.2.3 || >=1.4.0 <1.6.0'), false);
+  assert.equal(inRange('1.0.0', '= 1.0.0'), true);
+  assert.equal(inRange('1.0.0', '^1.0.0'), null);
+});
+
+test('findCopies: every chain to every copy, cycles skipped', () => {
+  const cyclic: LsNode = {
+    dependencies: {
+      a: { version: '1.0.0', dependencies: { b: { version: '2.0.0', dependencies: { a: { version: '1.0.0' } } } } },
+      c: { version: '1.0.0', dependencies: { b: { version: '3.0.0' } } },
+    },
+  };
+  assert.deepEqual(findCopies(cyclic, 'b'), [
+    { version: '2.0.0', chain: ['a', 'b'] },
+    { version: '3.0.0', chain: ['c', 'b'] },
+  ]);
+  assert.deepEqual(findCopies(cyclic, 'a'), [{ version: '1.0.0', chain: ['a'] }]);
+});
+
+// --- lockfile diff ---
+
+const lock = (packages: Record<string, string>) =>
+  JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'personal-website' },
+      ...Object.fromEntries(Object.entries(packages).map(([key, version]) => [key, { version }])),
+    },
+  });
+
+test('lockDiff: a new package and a new duplicate copy say STOP; an in-place bump does not', () => {
+  const before = lock({ 'node_modules/vite': '8.3.4', 'node_modules/astro': '7.4.0', 'node_modules/old': '1.0.0' });
+  const after = lock({
+    'node_modules/vite': '8.3.4',
+    'node_modules/astro': '7.4.7',
+    'node_modules/astro/node_modules/vite': '8.4.0',
+    'node_modules/@isaacs/nonrecursive-glob-match': '1.1.0',
+  });
+  const diff = lockDiff(before, after);
+  assert.deepEqual(diff, {
+    added: ['@isaacs/nonrecursive-glob-match 1.1.0'],
+    removed: ['old'],
+    newDuplicates: ['vite 8.3.4, 8.4.0'],
+  });
+  assert.match(formatLockDiff(diff), /STOP: new packages or copies\. Ask the user/);
+
+  const bumped = lockDiff(
+    before,
+    lock({ 'node_modules/vite': '8.3.5', 'node_modules/astro': '7.4.7', 'node_modules/old': '1.0.0' }),
+  );
+  assert.deepEqual(bumped, { added: [], removed: [], newDuplicates: [] });
+  assert.match(formatLockDiff(bumped), /No new packages or copies\./);
+});
+
+test('runLockDiff reads HEAD through git show (allow-listed), with a secret-free env', async () => {
+  const w = world();
+  const head = lock({ 'node_modules/a': '1.0.0' });
+  w.commands.set('git show HEAD:package-lock.json', ok(head));
+  const diff = await runLockDiff(w.exec, PARENT_ENV, lock({ 'node_modules/a': '1.0.0', 'node_modules/b': '1.0.0' }));
+  assert.deepEqual(diff.added, ['b 1.0.0']);
+  const [call] = w.execCalls;
+  assert.equal(call?.line, 'git show HEAD:package-lock.json');
+  assert.equal(call?.env.GIT_TERMINAL_PROMPT, '0');
+  for (const name of ['GITHUB_TOKEN', 'GH_TOKEN', 'CV_PHONE', 'CLOUDFLARE_API_TOKEN', 'NPM_TOKEN']) {
+    assert.ok(!(name in (call?.env ?? {})), name);
+  }
+});
+
+// --- read-only and secrets ---
+
+test('read-only: only allow-listed commands run, children get no secrets, and npm install is refused', async () => {
+  const w = world();
+  await w.report();
+  const allowed = new Set(DEPS_ALLOWED_COMMANDS.map((command) => command.join(' ')));
+  assert.ok(w.execCalls.length > 0);
+  for (const call of w.execCalls) {
+    assert.ok(allowed.has(call.line), call.line);
+    for (const name of Object.keys(PARENT_ENV).filter((key) => key !== 'PATH')) assert.ok(!(name in call.env), name);
+  }
+  for (const command of DEPS_ALLOWED_COMMANDS.map((entry) => entry.join(' '))) {
+    assert.doesNotMatch(command, /\b(install|ci|update|fix|add|commit|push|dismiss)\b/);
+  }
+  const run = commandRunner(w.exec, PARENT_ENV, 1000, DEPS_ALLOWED_COMMANDS);
+  await assert.rejects(run('npm', 'install', 'astro@8.0.0'), CommandNotAllowedError);
+  await assert.rejects(run('npm', 'audit', 'fix'), CommandNotAllowedError);
+  // site-health's own list is unchanged: it can't run npm ls.
+  await assert.rejects(commandRunner(w.exec, PARENT_ENV)('npm', 'ls', '--all', '--json'), CommandNotAllowedError);
+});
+
+test('the token only goes to api.github.com, with GET and no redirect following', async () => {
+  const w = world();
+  await w.report();
+  assert.ok(w.requests.length >= 2);
+  for (const request of w.requests) {
+    assert.equal(request.method, 'GET');
+    assert.ok(request.url.startsWith('https://api.github.com/'), request.url);
+    assert.equal(request.redirect, 'manual');
+    assert.equal(request.auth, `Bearer ${TOKEN}`);
+  }
+});
+
+test('no token, phone or email is printed, even when they appear in an advisory', async () => {
+  const w = world();
+  const leaky = alert(UNDICI, 'undici', 'high', '< 7.30.1', '7.30.1');
+  leaky.security_advisory.summary = `reported by ${EMAIL}, call ${PHONE}, key ${TOKEN}`;
+  w.routes.set(DEPENDABOT, () => json([leaky]));
+  const { text } = await w.report();
+  for (const secret of [TOKEN, PHONE, EMAIL]) assert.ok(!text.includes(secret));
+  // Masked before the summary is cut to 80 characters, so no fragment of the token is left either.
+  assert.ok(!text.includes('ghp_'));
+  // (The phone masker matches the last 9 digits, so a country code may stay; the number itself never does.)
+  assert.match(text, /\[email\], call (?:\+972 )?\[phone\], key \[token\]/);
+});
+
+test('without a token the GitHub lines are WARNs naming the reason; the npm lines still run', async () => {
+  const w = world();
+  const { line } = await w.report({ token: null, tokenProblem: 'gh is not available' });
+  assert.equal(line('Dependabot alerts').status, 'WARN');
+  assert.match(line('Dependabot alerts').detail, /no GitHub token: gh is not available/);
+  assert.equal(line('npm audit').status, 'OK');
+  assert.equal(w.requests.length, 0);
+});
+
+// --- the skill ---
+
+test('the /deps-fix skill is user-invoked only and pre-approves only the read-only report', () => {
+  const skill = fs.readFileSync(path.join(ROOT, '.claude', 'skills', 'deps-fix', 'SKILL.md'), 'utf8');
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skill)?.[1] ?? '';
+  assert.match(frontmatter, /^name: deps-fix$/m);
+  assert.match(frontmatter, /^disable-model-invocation: true$/m);
+  const tools = /^allowed-tools: (.*)$/m.exec(frontmatter)?.[1] ?? '';
+  assert.deepEqual(
+    tools.split(/,\s*/).sort(),
+    [
+      'Bash(npm run deps:report)',
+      'Bash(npm run deps:report -- --lock-diff)',
+      'PowerShell(npm run deps:report)',
+      'PowerShell(npm run deps:report -- --lock-diff)',
+    ].sort(),
+  );
+  for (const rule of ['npm ci', '--save-exact', 'AskUserQuestion', 'npm run test:e2e:linux', 'npm run health']) {
+    assert.ok(skill.includes(rule), rule);
+  }
+});

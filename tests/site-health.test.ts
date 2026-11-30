@@ -455,6 +455,29 @@ test('Dependabot: none is OK, moderate is a WARN with package names, high is a F
   assert.equal(high.status, 'FAIL');
 });
 
+test('dependency problems point to /deps-fix (one direction only): Dependabot, npm audit and npm outdated', async () => {
+  const w = world();
+  w.routes.set(`${API}/dependabot/alerts?state=open&per_page=100`, () =>
+    json([{ security_advisory: { severity: 'high' }, security_vulnerability: { package: { name: 'undici' } } }]),
+  );
+  w.commands.set('npm audit --json', { ...audit({ moderate: 1 }), code: 1 });
+  w.commands.set('npm outdated --json', {
+    code: 1,
+    stderr: '',
+    stdout: JSON.stringify({ typescript: { current: '6.0.3', wanted: '6.0.3', latest: '7.0.2' } }),
+  });
+  const { get, report } = await w.check();
+  for (const name of ['Dependabot alerts', 'npm audit', 'npm outdated']) {
+    assert.notEqual(get(name).status, 'OK', name);
+    assert.match(get(name).todo ?? '', /Run \/deps-fix on a task branch \(or npm run deps:report for the details\)/);
+  }
+  assert.match(get('npm audit').todo ?? '', /Never npm audit fix/);
+  assert.equal((report.match(/\/deps-fix/g) ?? []).length, 3);
+  // Healthy dependency checks don't mention it.
+  const healthy = await world().check();
+  assert.ok(!healthy.report.includes('/deps-fix'));
+});
+
 test('secret scanning: none is OK; any open alert is a FAIL with the count only; a 403 is a WARN', async () => {
   assert.equal((await one('Secret scanning alerts')).status, 'OK');
   const open = await one('Secret scanning alerts', (w) =>

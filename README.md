@@ -217,6 +217,7 @@ nothing. To run the same check by hand: `npm run check:staged`.
 | `npm run test:live` | Live smoke run: a read-only subset of the e2e specs against the deployed site (`playwright.live.config.ts`) |
 | `npm run screenshots:live` | The same review screenshots, taken from the deployed site |
 | `npm run health` | Read-only health report (OK / WARN / FAIL): local repo, Node, npm audit/outdated, GitHub security alerts, CI runs and the daily build, the watchdog, the 60-day rule, anonymous public visibility of the profile and repo, repo settings, the live site. Uses `gh auth token` for the GitHub API. In Claude Code: `/site-health` |
+| `npm run deps:report` | Read-only dependency report behind `/deps-fix`: preconditions (a `task/*` branch, clean tree, `node_modules`), open Dependabot alerts (and a count of secret-scanning alerts), `npm audit`, packages behind a major, and per finding the chain that pulls it in, the fixed version, a dev-only / prod-dep hint and the install command that keeps `package.json`'s version style. `-- --lock-diff` lists packages an update added or duplicated in the lockfile |
 | `npm run check` | On an existing build: `astro check` → lint → `npm test` → site checks → format check |
 | `npm run check:site` | Site checks: no phone in `dist/` or tracked files, phone present in the published PDF, no email in `dist/` |
 | `npm run check:staged` | The pre-commit check: no `CV_PHONE` number in staged changes (fails if `CV_PHONE` isn't set) |
@@ -335,6 +336,12 @@ To try it by hand: `gh workflow run daily-build-watch.yml -f dry_run=true` (read
 the repo, CI, the daily build and the watchdog, GitHub settings and alerts, and the live site. It also checks that the
 profile and the repo load for logged-out visitors, without a token, because GitHub's anti-spam system once hid both
 for about 15 hours while everything looked normal to the logged-in owner (2026-11-28). It never changes anything.
+
+**Fixing dependency alerts.** When `/site-health` shows a Dependabot alert, an `npm audit` finding or a package behind
+a major, `/deps-fix` in Claude Code (on a `task/*` branch) fixes it the way Task 2.26 did: it reads
+`npm run deps:report`, checks whether each vulnerable package is reachable here (dev-only, build-time only, or shipped
+to the browser), proposes a plan, and updates only what I approve (majors and overrides each need their own yes). Then
+it runs the full verification and gives me the commit commands. Dependabot's own security-update PRs stay off.
 
 ## Project docs
 
