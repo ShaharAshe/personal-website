@@ -13,6 +13,7 @@ import {
   CommandNotAllowedError,
   MISSING_PAGE,
   NO_PROMPT_ENV,
+  OUTDATED_COMMAND,
   PROFILE_URL,
   REPO,
   REPO_URL,
@@ -25,9 +26,12 @@ import {
   lateness,
   makeMasker,
   matchesNvmrc,
+  outdatedProblem,
   parseDailyCron,
   parseSiteUrl,
+  readOutdated,
   readPhoneFromDotEnv,
+  registryFetches,
   resolveToken,
   runHealth,
   satisfiesRange,
@@ -35,6 +39,7 @@ import {
   type Exec,
   type ExecResult,
   type HealthOptions,
+  type PackageJson,
 } from '../scripts/health/site-health.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -161,6 +166,32 @@ function defaultRoutes(): Map<string, Route> {
 
 const ok = (stdout: string): ExecResult => ({ code: 0, stdout, stderr: '' });
 
+const OUTDATED = OUTDATED_COMMAND.join(' ');
+/** The direct dependencies of the fake package.json (one scoped, so the %2f name is covered). */
+const PACKAGE_JSON: PackageJson = {
+  dependencies: { astro: '^7.4.7' },
+  devDependencies: { eslint: '^10.15.0', '@types/react': '^19.3.0' },
+};
+/** npm's --loglevel=http lines, one per packument fetch, as npm 10 prints them. */
+const fetchLog = (fetches: [string, number][]) =>
+  fetches
+    .map(
+      ([name, status]) =>
+        `npm http fetch GET ${status} https://registry.npmjs.org/${name.replace('/', '%2f')} 812ms (cache revalidated)`,
+    )
+    .join('\n');
+const ALL_FETCHED = fetchLog([
+  ['astro', 200],
+  ['eslint', 200],
+  ['@types/react', 200],
+]);
+/** An npm outdated reply: exit 1 when something is outdated, every packument fetched. */
+const outdated = (packages: Record<string, unknown>, stderr = ALL_FETCHED): ExecResult => ({
+  code: Object.keys(packages).length ? 1 : 0,
+  stdout: JSON.stringify(packages),
+  stderr,
+});
+
 function defaultCommands(): Map<string, ExecResult> {
   const audit = { metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } } };
   return new Map([
@@ -171,7 +202,7 @@ function defaultCommands(): Map<string, ExecResult> {
     ['git ls-remote origin refs/heads/main', ok(`${SHA}\trefs/heads/main\n`)],
     ['git rev-list --left-right --count main...origin/main', ok('0\t0\n')],
     ['npm audit --json', ok(JSON.stringify(audit))],
-    ['npm outdated --json', ok('{}')],
+    [OUTDATED, outdated({})],
     ['gh auth token', ok(`${TOKEN}\n`)],
   ]);
 }
@@ -236,6 +267,7 @@ function world() {
       nvmrc: '22\n',
       siteUrl: SITE,
       dailyCron: { hour: 3, minute: 17 },
+      packageJson: PACKAGE_JSON,
       ...overrides,
     });
     const report = formatReport(results, makeMasker({ tokens: [TOKEN], phones: [PHONE] }));
@@ -401,28 +433,132 @@ test('npm audit: 0 is OK, moderate is a WARN, high is a FAIL, and a failed audit
 test('npm outdated: within the same major is OK with the count; behind a major is a WARN; never a FAIL', async () => {
   assert.equal((await one('npm outdated')).detail, 'everything is up to date');
   const minor = await one('npm outdated', (w) =>
-    w.commands.set('npm outdated --json', {
-      code: 1,
-      stderr: '',
-      stdout: JSON.stringify({
+    w.commands.set(
+      OUTDATED,
+      outdated({
         astro: { current: '7.4.7', wanted: '7.5.0', latest: '7.5.0' },
         eslint: { current: '10.15.0', wanted: '10.16.0', latest: '10.16.1' },
       }),
-    }),
+    ),
   );
   assert.deepEqual([minor.status, minor.detail], ['OK', '2 outdated, all within their major version']);
   const major = await one('npm outdated', (w) =>
-    w.commands.set('npm outdated --json', {
-      code: 1,
-      stderr: '',
-      stdout: JSON.stringify({
+    w.commands.set(
+      OUTDATED,
+      outdated({
         astro: { current: '7.4.7', wanted: '7.4.7', latest: '8.0.0' },
         eslint: { current: '10.15.0', wanted: '10.16.0', latest: '10.16.1' },
       }),
-    }),
+    ),
   );
   assert.equal(major.status, 'WARN');
   assert.match(major.detail, /2 outdated, 1 behind a major: astro 7\.4\.7 → 8\.0\.0/);
+});
+
+// Task 2.30: npm outdated skips a package whose packument fetch fails (ETARGET/E404, and a 403 in practice) without
+// any error, so the list just gets shorter. On 2026-11-29 and 11-30 the same lockfile gave 16 (WARN) and 6 (OK).
+test('npm outdated: a package npm skipped (failed fetch) is a WARN naming it, not a shorter "all fine" list', async () => {
+  const skipped = await one('npm outdated', (w) =>
+    w.commands.set(
+      OUTDATED,
+      // astro is listed; eslint and @types/react got a 403, so npm left them out (eslint is really a major behind).
+      outdated(
+        { astro: { current: '7.4.7', wanted: '7.4.13', latest: '7.4.13' } },
+        fetchLog([
+          ['astro', 200],
+          ['eslint', 403],
+          ['@types/react', 403],
+        ]),
+      ),
+    ),
+  );
+  // Before 2.30 this was OK: "1 outdated, all within their major version".
+  assert.equal(skipped.status, 'WARN');
+  assert.equal(
+    skipped.detail,
+    "1 outdated, all within their major version; npm couldn't check 2: @types/react (HTTP 403), eslint (HTTP 403)",
+  );
+  assert.match(skipped.todo ?? '', /Run it again/);
+  assert.doesNotMatch(skipped.todo ?? '', /deps-fix/);
+
+  const missing = await one('npm outdated', (w) => w.commands.set(OUTDATED, outdated({}, fetchLog([['astro', 200]]))));
+  assert.equal(missing.status, 'WARN');
+  assert.match(missing.detail, /npm couldn't check 2: @types\/react \(no registry response\), eslint \(no registry/);
+});
+
+test('npm outdated: 304 Not Modified counts as checked, like a 2xx; a retry that succeeds counts too', async () => {
+  const result = await one('npm outdated', (w) =>
+    w.commands.set(
+      OUTDATED,
+      outdated(
+        {},
+        fetchLog([
+          ['astro', 304],
+          ['eslint', 503],
+          ['eslint', 200],
+          ['@types/react', 304],
+        ]),
+      ),
+    ),
+  );
+  assert.deepEqual([result.status, result.detail], ['OK', 'everything is up to date']);
+});
+
+test('npm outdated: no npm http log lines at all is one WARN (unverified), not every dependency listed', async () => {
+  const result = await one('npm outdated', (w) =>
+    w.commands.set(
+      OUTDATED,
+      outdated({ astro: { current: '7.4.7', wanted: '7.4.13', latest: '7.4.13' } }, 'some future log format\n'),
+    ),
+  );
+  assert.equal(result.status, 'WARN');
+  assert.equal(
+    result.detail,
+    "1 outdated, all within their major version; couldn't read npm's http log lines; the outdated check can't be verified",
+  );
+  assert.doesNotMatch(result.detail, /astro \(|eslint|@types/);
+});
+
+test('npm outdated: an {"error": …} reply is an error line, not "1 outdated"; non-JSON too', async () => {
+  const npmError = await one('npm outdated', (w) =>
+    w.commands.set(OUTDATED, {
+      code: 1,
+      stdout: JSON.stringify({ error: { code: 'ECONNRESET', summary: 'request to registry failed, reason: reset' } }),
+      stderr: '',
+    }),
+  );
+  assert.equal(npmError.status, 'WARN');
+  assert.match(npmError.detail, /request to registry failed, reason: reset/);
+  assert.doesNotMatch(npmError.detail, /outdated,/);
+  const garbage = await one('npm outdated', (w) => w.commands.set(OUTDATED, { code: 1, stdout: 'oops', stderr: '' }));
+  assert.match(garbage.detail, /output is not JSON/);
+});
+
+test('registryFetches(): unscoped and scoped names (%2f or two segments), statuses kept, other lines ignored', () => {
+  const fetches = registryFetches(
+    [
+      'npm http fetch GET 200 https://registry.npmjs.org/astro 120ms (cache revalidated)',
+      'npm http fetch GET 304 https://registry.npmjs.org/@types%2freact 99ms',
+      'npm http fetch GET 403 https://mirror.example/npm/@scope/name 10ms',
+      'npm http fetch GET 500 https://registry.npmjs.org/astro 10ms',
+      'npm http fetch POST 200 https://registry.npmjs.org/-/npm/v1/security/advisories/bulk 1ms',
+      'npm warn something else',
+    ].join('\r\n'),
+  );
+  assert.deepEqual(Object.fromEntries(fetches), {
+    astro: [200, 500],
+    '@types/react': [304],
+    '@scope/name': [403],
+  });
+});
+
+test('readOutdated(): only registry specs are checked (file:, git and npm: aliases are not fetched by name)', async () => {
+  const run = commandRunner(async () => outdated({}, fetchLog([['astro', 200]])), {});
+  const read = await readOutdated(run, {
+    dependencies: { astro: '^7.4.7', local: 'file:../local', fork: 'github:me/fork', alias: 'npm:other@^1' },
+  });
+  assert.deepEqual([read.verified, read.unchecked], [true, []]);
+  assert.equal(outdatedProblem(read), null);
 });
 
 test('npm missing: a WARN with the reason, and the other checks still run', async () => {
@@ -461,11 +597,7 @@ test('dependency problems point to /deps-fix (one direction only): Dependabot, n
     json([{ security_advisory: { severity: 'high' }, security_vulnerability: { package: { name: 'undici' } } }]),
   );
   w.commands.set('npm audit --json', { ...audit({ moderate: 1 }), code: 1 });
-  w.commands.set('npm outdated --json', {
-    code: 1,
-    stderr: '',
-    stdout: JSON.stringify({ typescript: { current: '6.0.3', wanted: '6.0.3', latest: '7.0.2' } }),
-  });
+  w.commands.set(OUTDATED, outdated({ astro: { current: '7.4.7', wanted: '7.4.7', latest: '8.0.0' } }));
   const { get, report } = await w.check();
   for (const name of ['Dependabot alerts', 'npm audit', 'npm outdated']) {
     assert.notEqual(get(name).status, 'OK', name);
@@ -867,6 +999,8 @@ test('only allow-listed commands run; anything else is refused before exec', asy
     ['gh', 'issue', 'create'],
     ['npm', 'audit', 'fix'],
     ['gh', 'auth', 'token', '--x'],
+    // Task 2.30: the old form (no --prefer-online, no http log) is no longer allowed.
+    ['npm', 'outdated', '--json'],
   ]) {
     await assert.rejects(runner(...command), CommandNotAllowedError);
   }

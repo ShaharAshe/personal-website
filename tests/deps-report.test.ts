@@ -26,10 +26,13 @@ import {
   type PackageJson,
 } from '../scripts/health/deps-report.ts';
 import {
+  ALLOWED_COMMANDS,
   CommandNotAllowedError,
+  OUTDATED_COMMAND,
   REPO,
   commandRunner,
   makeMasker,
+  runHealth,
   type Exec,
   type ExecResult,
 } from '../scripts/health/site-health.ts';
@@ -79,6 +82,19 @@ const TREE: LsNode = {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 const ok = (stdout: string, code = 0): ExecResult => ({ code, stdout, stderr: '' });
+
+const OUTDATED = OUTDATED_COMMAND.join(' ');
+/** npm's --loglevel=http lines, one per packument fetch; by default every direct dependency got a 200. */
+const fetchLog = (fetches: [string, number][]) =>
+  fetches
+    .map(([name, status]) => `npm http fetch GET ${status} https://registry.npmjs.org/${name.replace('/', '%2f')} 5ms`)
+    .join('\n');
+const DIRECT = [...Object.keys(PACKAGE_JSON.dependencies ?? {}), ...Object.keys(PACKAGE_JSON.devDependencies ?? {})];
+const outdated = (packages: Record<string, unknown>, stderr = fetchLog(DIRECT.map((name) => [name, 200]))) => ({
+  code: Object.keys(packages).length ? 1 : 0,
+  stdout: JSON.stringify(packages),
+  stderr,
+});
 
 const cleanAudit = {
   vulnerabilities: {},
@@ -136,7 +152,7 @@ function world() {
     ['git rev-parse --abbrev-ref HEAD', ok('task/2-30-deps\n')],
     ['git status --porcelain', ok('')],
     ['npm audit --json', ok(JSON.stringify(cleanAudit))],
-    ['npm outdated --json', ok('')],
+    [OUTDATED, outdated({})],
     ['npm ls --all --json', ok(JSON.stringify(TREE))],
   ]);
   const requests: Recorded[] = [];
@@ -374,7 +390,7 @@ test('preconditions: main, a dirty tree and missing node_modules are FAILs with 
 
 test('npm missing: audit, outdated and the tree are WARNs; Dependabot findings still show, "not installed"', async () => {
   const w = world();
-  for (const command of ['npm audit --json', 'npm outdated --json', 'npm ls --all --json']) {
+  for (const command of ['npm audit --json', OUTDATED, 'npm ls --all --json']) {
     w.commands.set(command, { code: null, stdout: '', stderr: '', error: 'spawn npm ENOENT' });
   }
   w.routes.set(DEPENDABOT, () => json([alert(UNDICI, 'undici', 'high', '< 7.30.1', '7.30.1')]));
@@ -391,17 +407,15 @@ test('npm missing: audit, outdated and the tree are WARNs; Dependabot findings s
 test('npm outdated: majors behind get their own table; the rest is one count line', async () => {
   const w = world();
   w.commands.set(
-    'npm outdated --json',
-    ok(
-      JSON.stringify({
-        typescript: { current: '6.0.3', wanted: '6.0.3', latest: '7.0.2' },
-        astro: { current: '7.4.7', wanted: '7.4.13', latest: '7.4.13' },
-        'js-yaml': { current: '4.3.2', wanted: '4.3.2', latest: '5.5.0' },
-      }),
-      1,
-    ),
+    OUTDATED,
+    outdated({
+      typescript: { current: '6.0.3', wanted: '6.0.3', latest: '7.0.2' },
+      astro: { current: '7.4.7', wanted: '7.4.13', latest: '7.4.13' },
+      'js-yaml': { current: '4.3.2', wanted: '4.3.2', latest: '5.5.0' },
+    }),
   );
   const { line, result, text } = await w.report();
+  assert.equal(line('npm outdated').status, 'OK');
   assert.equal(line('npm outdated').detail, '3 outdated, 2 behind a major');
   assert.deepEqual(
     result.outdated.filter(behindMajor).map((entry) => entry.name),
@@ -409,6 +423,80 @@ test('npm outdated: majors behind get their own table; the rest is one count lin
   );
   assert.match(text, /\| typescript \| 6\.0\.3 \| 6\.0\.3 \| 7\.0\.2 \| other \|/);
   assert.match(text, /1 more outdated within their major/);
+});
+
+// Task 2.30: the cause of the 16-vs-6 flip. npm outdated leaves out a package whose packument fetch fails, with no
+// error, so a shorter list looked like a clean one.
+const SKIPPED = {
+  stdout: { astro: { current: '7.4.7', wanted: '7.4.13', latest: '7.4.13' } },
+  stderr: fetchLog(DIRECT.map((name) => [name, name === 'eslint' || name === 'wrangler' ? 403 : 200])),
+};
+
+test('npm outdated: packages npm skipped (failed fetch) make the line a WARN that names them', async () => {
+  const w = world();
+  w.commands.set(OUTDATED, outdated(SKIPPED.stdout, SKIPPED.stderr));
+  const { line, result } = await w.report();
+  assert.equal(line('npm outdated').status, 'WARN');
+  assert.equal(
+    line('npm outdated').detail,
+    "1 outdated, 0 behind a major; npm couldn't check 2: eslint (HTTP 403), wrangler (HTTP 403)",
+  );
+  assert.match(line('npm outdated').todo ?? '', /Run it again/);
+  assert.deepEqual(
+    result.outdated.map((entry) => entry.name),
+    ['astro'],
+  );
+});
+
+test('npm outdated: 304 counts as checked; no http log lines at all is one "can\'t be verified" WARN', async () => {
+  const revalidated = world();
+  revalidated.commands.set(OUTDATED, outdated({}, fetchLog(DIRECT.map((name) => [name, 304]))));
+  const fine = (await revalidated.report()).line('npm outdated');
+  assert.deepEqual([fine.status, fine.detail], ['OK', '0 outdated, 0 behind a major']);
+
+  const noLog = world();
+  noLog.commands.set(OUTDATED, outdated({}, ''));
+  const unverified = (await noLog.report()).line('npm outdated');
+  assert.equal(unverified.status, 'WARN');
+  assert.equal(
+    unverified.detail,
+    "0 outdated, 0 behind a major; couldn't read npm's http log lines; the outdated check can't be verified",
+  );
+});
+
+test('npm outdated: health and deps:report read the same output the same way (one shared reader)', async () => {
+  const w = world();
+  w.commands.set(OUTDATED, outdated(SKIPPED.stdout, SKIPPED.stderr));
+  const deps = (await w.report()).line('npm outdated');
+  const health = (
+    await runHealth({
+      fetch: (async () => json({}, 404)) as typeof fetch,
+      exec: w.exec,
+      env: PARENT_ENV,
+      token: null,
+      now: new Date('2026-12-01T08:00:00Z'),
+      nodeVersion: 'v22.23.5',
+      engines: '>=22.23.4 <23',
+      nvmrc: '22\n',
+      siteUrl: 'https://site.example/',
+      dailyCron: { hour: 3, minute: 17 },
+      packageJson: PACKAGE_JSON,
+    })
+  ).find((result) => result.name === 'npm outdated');
+  assert.equal(health?.status, deps.status);
+  const problem = "npm couldn't check 2: eslint (HTTP 403), wrangler (HTTP 403)";
+  assert.ok(deps.detail.startsWith('1 outdated') && deps.detail.endsWith(problem), deps.detail);
+  assert.ok(health?.detail.startsWith('1 outdated') && health.detail.endsWith(problem), health?.detail);
+  // Both lists run the same, read-only command, and neither still has the old one.
+  assert.ok(ALLOWED_COMMANDS.some((entry) => entry.join(' ') === OUTDATED));
+  assert.ok(DEPS_ALLOWED_COMMANDS.some((entry) => entry.join(' ') === OUTDATED));
+  for (const list of [ALLOWED_COMMANDS, DEPS_ALLOWED_COMMANDS]) {
+    assert.ok(!list.some((entry) => entry.join(' ') === 'npm outdated --json'));
+  }
+  await assert.rejects(
+    commandRunner(w.exec, PARENT_ENV, 1000, DEPS_ALLOWED_COMMANDS)('npm', 'outdated', '--json'),
+    CommandNotAllowedError,
+  );
 });
 
 // --- version style ---

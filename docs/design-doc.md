@@ -813,6 +813,8 @@ Everything a recruiter needs, live at Cloudflare's free URL: the scaffold, desig
 ### Phase 2: Depth
 What the hiring manager and the interviewer read: the Log Analytics Platform page with a static diagram, the migration case study, the contact form (function + Turnstile), and the subtle animations + View Transitions.
 
+**Deferred (user, 2026-11-30):** no project pages for now. The Log Analytics Platform page and the migration case study (Tasks 3.1–3.2) wait; their design (§5.2 and the rest) is kept for later.
+
 ### Phase 3: Official launch
 A domain is chosen and bought, the links on LinkedIn, GitHub and in `resume.yaml` are updated, and a final check (Lighthouse, mobile, contrast, all the links) is done.
 

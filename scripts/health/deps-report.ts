@@ -17,12 +17,18 @@ import {
   type CheckResult,
   type Env,
   type Exec,
+  type OutdatedEntry,
+  type PackageJson,
   type RunCommand,
   CommandFailedError,
+  OUTDATED_RECHECK_TODO,
   SEVERITIES,
+  behindMajor,
   commandRunner,
   describeError,
   gitHub,
+  outdatedProblem,
+  readOutdated,
   REPO,
   satisfiesRange,
   severityText,
@@ -34,7 +40,7 @@ export const DEPS_ALLOWED_COMMANDS: readonly (readonly string[])[] = [
   ['git', 'status', '--porcelain'],
   ['git', 'show', 'HEAD:package-lock.json'],
   ['npm', 'audit', '--json'],
-  ['npm', 'outdated', '--json'],
+  ['npm', 'outdated', '--json', '--prefer-online', '--loglevel=http'],
   ['npm', 'ls', '--all', '--json'],
   ['gh', 'auth', 'token'],
 ];
@@ -48,11 +54,8 @@ const MAX_DEPTH = 40;
 
 const API_REPO = `repos/${REPO}`;
 
-export interface PackageJson {
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-  overrides?: Record<string, unknown>;
-}
+// npm outdated is read by readOutdated() in site-health.ts, so both reports give the same answer (Task 2.30).
+export { type OutdatedEntry, type PackageJson, behindMajor };
 
 // --- versions and ranges ---
 
@@ -183,14 +186,6 @@ interface AuditReport {
   error?: { summary?: string };
 }
 
-export interface OutdatedEntry {
-  name: string;
-  current: string;
-  wanted: string;
-  latest: string;
-  type: 'dependency' | 'devDependency' | 'other';
-}
-
 export type Flag = 'direct' | 'major' | 'no-fix';
 
 export interface Finding {
@@ -310,33 +305,6 @@ async function preconditions(run: RunCommand, nodeModulesExists: boolean): Promi
       : { name: 'node_modules', status: 'FAIL', detail: 'missing', todo: 'Run npm ci (never npm i), then run again.' },
   );
   return lines;
-}
-
-function outdatedEntries(
-  raw: Record<string, { current?: string; wanted?: string; latest?: string }>,
-  pkg: PackageJson,
-) {
-  return Object.entries(raw)
-    .map(([name, info]): OutdatedEntry => ({
-      name,
-      current: info.current ?? '?',
-      wanted: info.wanted ?? '?',
-      latest: info.latest ?? '?',
-      type:
-        name in (pkg.dependencies ?? {})
-          ? 'dependency'
-          : name in (pkg.devDependencies ?? {})
-            ? 'devDependency'
-            : 'other',
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** True when the latest version is a major ahead of what's installed. */
-export function behindMajor(entry: OutdatedEntry): boolean {
-  const have = major(entry.current !== '?' ? entry.current : entry.wanted);
-  const latest = major(entry.latest);
-  return have !== null && latest !== null && have < latest;
 }
 
 interface Draft {
@@ -521,14 +489,11 @@ export async function runDepsReport(options: DepsOptions): Promise<DepsReport> {
       return { data, detail: total ? `${total} (${severityText(counts)})` : '0 vulnerabilities' };
     }),
     settle('npm outdated', async () => {
-      const raw = await readCommandJson<Record<string, { current?: string; wanted?: string; latest?: string }>>(run, [
-        'npm',
-        'outdated',
-        '--json',
-      ]);
-      const data = outdatedEntries(raw, options.packageJson);
-      const majors = data.filter(behindMajor).length;
-      return { data, detail: `${data.length} outdated, ${majors} behind a major` };
+      const data = await readOutdated(run, options.packageJson);
+      const majors = data.entries.filter(behindMajor).length;
+      const problem = outdatedProblem(data);
+      const detail = `${data.entries.length} outdated, ${majors} behind a major`;
+      return { data, detail: problem ? `${detail}; ${problem}` : detail };
     }),
     settle('Dependency tree (npm ls)', async () => {
       const data = await readCommandJson<LsNode>(run, ['npm', 'ls', '--all', '--json']);
@@ -543,8 +508,12 @@ export async function runDepsReport(options: DepsOptions): Promise<DepsReport> {
     secrets.line.todo =
       'Open Security → Secret scanning on GitHub and rotate each leaked secret first. /deps-fix does not handle these.';
   }
+  if (outdated.data && outdatedProblem(outdated.data) !== null) {
+    outdated.line.status = 'WARN';
+    outdated.line.todo = OUTDATED_RECHECK_TODO;
+  }
   const { findings, through } = buildFindings(dependabot.data, audit.data, tree.data, options.packageJson);
-  return { preconditions: pre, sources, findings, through, outdated: outdated.data ?? [] };
+  return { preconditions: pre, sources, findings, through, outdated: outdated.data?.entries ?? [] };
 }
 
 // --- formatting ---

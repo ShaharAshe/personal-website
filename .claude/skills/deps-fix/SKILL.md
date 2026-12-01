@@ -33,7 +33,9 @@ The data comes from `npm run deps:report` (`scripts/health/deps-report.ts`, read
 
 Show the **Sources** table and the summary as printed: open Dependabot alerts, open secret-scanning alerts (a count
 only), `npm audit`, `npm outdated`, the dependency tree. A WARN line (a 403, no token, npm missing) doesn't stop the
-rest: say which data is missing. Secret-scanning alerts are not something this skill fixes: point to Security → Secret
+rest: say which data is missing. An `npm outdated` line that says "npm couldn't check" or "can't be verified" means
+the outdated list may be short (npm skips a package whose registry fetch failed): say so, and don't treat a missing
+package as up to date. Secret-scanning alerts are not something this skill fixes: point to Security → Secret
 scanning and say the secret is rotated first.
 
 ### c. Analyze

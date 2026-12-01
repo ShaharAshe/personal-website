@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, exec } from './exec.ts';
 import {
+  type PackageJson,
   commandRunner,
   formatReport,
   makeMasker,
@@ -33,6 +34,7 @@ let mask = makeMasker({ phones });
 try {
   const { token, problem } = await resolveToken(process.env, commandRunner(exec, process.env));
   mask = makeMasker({ tokens: [token], phones });
+  const packageJson = JSON.parse(read('package.json')) as PackageJson & { engines: { node: string } };
   const results = await runHealth({
     fetch,
     exec,
@@ -41,7 +43,8 @@ try {
     tokenProblem: problem,
     now: new Date(),
     nodeVersion: process.version,
-    engines: (JSON.parse(read('package.json')) as { engines: { node: string } }).engines.node,
+    engines: packageJson.engines.node,
+    packageJson,
     nvmrc: read('.nvmrc'),
     siteUrl: parseSiteUrl(read('astro.config.mjs')),
     dailyCron: parseDailyCron(read('.github/workflows/deploy.yml')),
