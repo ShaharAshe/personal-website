@@ -72,7 +72,7 @@ export const ALLOWED_COMMANDS: readonly (readonly string[])[] = [
   ['git', 'ls-remote', 'origin', 'refs/heads/main'],
   ['git', 'rev-list', '--left-right', '--count', 'main...origin/main'],
   ['npm', 'audit', '--json'],
-  ['npm', 'outdated', '--json'],
+  ['npm', 'outdated', '--json', '--prefer-online', '--loglevel=http'],
   ['gh', 'auth', 'token'],
 ];
 
@@ -455,6 +455,7 @@ interface Context {
   nvmrc: string;
   siteUrl: string;
   dailyCron: DailyCron;
+  packageJson: PackageJson;
 }
 
 const API_REPO = `repos/${REPO}`;
@@ -610,37 +611,172 @@ async function checkAudit({ run }: Context): Promise<Outcome> {
   };
 }
 
-async function checkOutdated({ run }: Context): Promise<Outcome> {
-  const result = await run('npm', 'outdated', '--json');
-  // npm outdated exits 1 when something is outdated; only a missing tool or a timeout is an error.
-  if (result.error !== undefined) throw new CommandFailedError(['npm', 'outdated', '--json'], result);
-  let packages: Record<string, { current?: string; wanted?: string; latest?: string }>;
+// --- npm outdated (shared with deps-report.ts, Task 2.30) ---
+
+/**
+ * The one npm outdated command both reports run. npm outdated skips a package without any error when it can't
+ * resolve its packument (npm 10: ETARGET and E404), so a registry hiccup gives a shorter list that looks fine. So:
+ * --prefer-online revalidates every cached packument (cache age stops mattering), and --loglevel=http prints one
+ * "npm http fetch GET <status> <url>" line per packument on stderr, which readOutdated() checks against package.json.
+ */
+export const OUTDATED_COMMAND: readonly string[] = ['npm', 'outdated', '--json', '--prefer-online', '--loglevel=http'];
+
+export interface PackageJson {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  overrides?: Record<string, unknown>;
+}
+
+export interface OutdatedEntry {
+  name: string;
+  current: string;
+  wanted: string;
+  latest: string;
+  type: 'dependency' | 'devDependency' | 'other';
+}
+
+export interface OutdatedRead {
+  entries: OutdatedEntry[];
+  /** Direct registry dependencies with no successful packument fetch: npm may have skipped them. */
+  unchecked: { name: string; reason: string }[];
+  /** false when stderr had no npm http fetch line at all (e.g. a new log format), so nothing could be verified. */
+  verified: boolean;
+}
+
+type OutdatedInfo = { current?: string; wanted?: string; latest?: string };
+
+const FETCH_LINE = /^npm http fetch GET (\d{3}) (\S+)/;
+
+/** The packument fetches in npm's --loglevel=http output: package name → the HTTP statuses it got. */
+export function registryFetches(stderr: string): Map<string, number[]> {
+  const fetches = new Map<string, number[]>();
+  for (const line of stderr.split(/\r?\n/)) {
+    const match = FETCH_LINE.exec(line.trim());
+    if (!match?.[1] || !match[2]) continue;
+    let segments: string[];
+    try {
+      segments = new URL(match[2]).pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    } catch {
+      continue;
+    }
+    const last = segments.at(-1);
+    if (last === undefined) continue;
+    // A scope is one segment (%2f, as npm sends it) or, from some registries, two (@scope/name).
+    const previous = segments.at(-2);
+    const name = !last.startsWith('@') && previous?.startsWith('@') ? `${previous}/${last}` : last;
+    fetches.set(name, [...(fetches.get(name) ?? []), Number(match[1])]);
+  }
+  return fetches;
+}
+
+/** 2xx, or 304 Not Modified (the cached packument is still current). */
+function fetchSucceeded(status: number): boolean {
+  return (status >= 200 && status < 300) || status === 304;
+}
+
+export function outdatedEntries(raw: Record<string, OutdatedInfo>, pkg: PackageJson): OutdatedEntry[] {
+  return Object.entries(raw)
+    .map(([name, info]): OutdatedEntry => ({
+      name,
+      current: info.current ?? '?',
+      wanted: info.wanted ?? '?',
+      latest: info.latest ?? '?',
+      type:
+        name in (pkg.dependencies ?? {})
+          ? 'dependency'
+          : name in (pkg.devDependencies ?? {})
+            ? 'devDependency'
+            : 'other',
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** True when the latest version is a major ahead of what's installed (or wanted, when it isn't installed). */
+export function behindMajor(entry: OutdatedEntry): boolean {
+  const have = majorOf(entry.current !== '?' ? entry.current : entry.wanted);
+  const latest = majorOf(entry.latest);
+  return have !== null && latest !== null && have < latest;
+}
+
+/**
+ * Runs OUTDATED_COMMAND and reads it. npm outdated exits 1 when something is outdated; only a missing tool, a
+ * timeout, output that isn't a JSON object, or npm's own {"error": …} reply is an error.
+ */
+export async function readOutdated(run: RunCommand, pkg: PackageJson): Promise<OutdatedRead> {
+  const command = [...OUTDATED_COMMAND];
+  const result = await run(...command);
+  if (result.error !== undefined) throw new CommandFailedError(command, result);
+  let raw: unknown;
   try {
-    packages = result.stdout.trim() ? JSON.parse(result.stdout) : {};
+    raw = JSON.parse(result.stdout.trim() || '{}');
   } catch {
-    throw new CommandFailedError(['npm', 'outdated', '--json'], { ...result, error: 'output is not JSON' });
+    throw new CommandFailedError(command, { ...result, error: 'output is not JSON' });
   }
-  const names = Object.keys(packages).sort();
-  if (names.length === 0) return { status: 'OK', detail: 'everything is up to date' };
-  const behindMajor = names.filter((name) => {
-    const info = packages[name] ?? {};
-    const have = majorOf(info.current ?? info.wanted);
-    const latest = majorOf(info.latest);
-    return have !== null && latest !== null && have < latest;
-  });
-  if (behindMajor.length === 0) {
-    return { status: 'OK', detail: `${names.length} outdated, all within their major version` };
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CommandFailedError(command, { ...result, error: 'output is not a JSON object' });
   }
-  const listed = behindMajor
+  const record = raw as Record<string, unknown>;
+  const npmError = record.error as { summary?: unknown; code?: unknown; latest?: unknown } | undefined;
+  if (npmError && typeof npmError === 'object' && npmError.latest === undefined) {
+    const summary = typeof npmError.summary === 'string' ? firstLine(npmError.summary) : '';
+    throw new CommandFailedError(command, { ...result, error: summary || 'npm reported an error' });
+  }
+
+  const fetches = registryFetches(result.stderr);
+  // Registry specs only: file:, link:, git, URL and npm: alias specs aren't fetched under their own name.
+  const direct = [...Object.entries(pkg.dependencies ?? {}), ...Object.entries(pkg.devDependencies ?? {})]
+    .filter(([, spec]) => !spec.includes(':'))
+    .map(([name]) => name)
+    .sort();
+  const verified = fetches.size > 0 || direct.length === 0;
+  const unchecked = verified
+    ? direct.flatMap((name) => {
+        const statuses = fetches.get(name) ?? [];
+        if (statuses.some(fetchSucceeded)) return [];
+        return [{ name, reason: statuses.length ? `HTTP ${statuses.at(-1)}` : 'no registry response' }];
+      })
+    : [];
+  return { entries: outdatedEntries(record as Record<string, OutdatedInfo>, pkg), unchecked, verified };
+}
+
+export const OUTDATED_UNVERIFIED = "couldn't read npm's http log lines; the outdated check can't be verified";
+export const OUTDATED_RECHECK_TODO =
+  'Run it again. If the same packages stay unchecked, npm can\'t get them from the registry: try "npm view <name> version".';
+
+/** Why an npm outdated read can't be trusted as complete, or null when it can. */
+export function outdatedProblem(read: OutdatedRead): string | null {
+  if (!read.verified) return OUTDATED_UNVERIFIED;
+  if (read.unchecked.length === 0) return null;
+  const listed = read.unchecked
     .slice(0, 5)
-    .map((name) => `${name} ${packages[name]?.current ?? '?'} → ${packages[name]?.latest ?? '?'}`)
+    .map(({ name, reason }) => `${name} (${reason})`)
     .join(', ');
-  const more = behindMajor.length > 5 ? `, +${behindMajor.length - 5} more` : '';
-  return {
-    status: 'WARN',
-    detail: `${names.length} outdated, ${behindMajor.length} behind a major: ${listed}${more}`,
-    todo: `${DEPS_FIX_TODO} Majors need their own yes there.`,
-  };
+  const more = read.unchecked.length > 5 ? `, +${read.unchecked.length - 5} more` : '';
+  return `npm couldn't check ${read.unchecked.length}: ${listed}${more}`;
+}
+
+async function checkOutdated({ run, packageJson }: Context): Promise<Outcome> {
+  const read = await readOutdated(run, packageJson);
+  const problem = outdatedProblem(read);
+  const majors = read.entries.filter(behindMajor);
+  const count = read.entries.length;
+  let detail: string;
+  if (count === 0) detail = 'everything is up to date';
+  else if (majors.length === 0) detail = `${count} outdated, all within their major version`;
+  else {
+    const listed = majors
+      .slice(0, 5)
+      .map((entry) => `${entry.name} ${entry.current} → ${entry.latest}`)
+      .join(', ');
+    const more = majors.length > 5 ? `, +${majors.length - 5} more` : '';
+    detail = `${count} outdated, ${majors.length} behind a major: ${listed}${more}`;
+  }
+  if (majors.length === 0 && problem === null) return { status: 'OK', detail };
+  const todo = [
+    ...(majors.length ? [`${DEPS_FIX_TODO} Majors need their own yes there.`] : []),
+    ...(problem ? [OUTDATED_RECHECK_TODO] : []),
+  ].join(' ');
+  return { status: 'WARN', detail: problem ? `${detail}; ${problem}` : detail, todo };
 }
 
 interface DependabotAlert {
@@ -1033,6 +1169,8 @@ export interface HealthOptions {
   nvmrc: string;
   siteUrl: string;
   dailyCron: DailyCron;
+  /** package.json: npm outdated's result is checked against its direct dependencies. */
+  packageJson: PackageJson;
   timeoutMs?: number;
 }
 
@@ -1048,6 +1186,7 @@ export async function runHealth(options: HealthOptions): Promise<CheckResult[]> 
     nvmrc: options.nvmrc,
     siteUrl: options.siteUrl,
     dailyCron: options.dailyCron,
+    packageJson: options.packageJson,
   };
   const checks: [string, (context: Context) => Promise<Outcome>][] = [
     ['Branch', checkBranch],

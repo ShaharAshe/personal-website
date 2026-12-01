@@ -91,9 +91,9 @@ Reality check performed before this plan:
 | 4 | Create a Cloudflare API token (Workers deploy scope) and the account ID; add both as GitHub Actions secrets (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`) | Milestone 1, Task 1.5 |
 | 5 | Enable Cloudflare Web Analytics on the site once it has a URL, grab the beacon token | Milestone 2, Task 2.15. **Done**: site added for the workers.dev URL (manual JS snippet); token in `src/lib/analytics.ts` |
 | 6 | Decide/approve the OG image design (or approve a simple generated placeholder) | Milestone 2, Task 2.13. **Done**: name + title + tagline, generated from `resume.yaml` (approved in 2.13's plan) |
-| 7 | Draft the real content: Log Analytics Platform architecture + narrative, and the table-migration case study narrative (checked against §12 confidentiality) | Milestone 3, Tasks 3.1–3.2 |
+| 7 | Draft the real content: Log Analytics Platform architecture + narrative, and the table-migration case study narrative (checked against §12 confidentiality) | Milestone 3, Tasks 3.1–3.2. **Not needed for now:** 3.1–3.2 deferred (user, 2026-11-30: no project pages for now) |
 | 8 | Decide contact-form email provider: Cloudflare Email Routing vs Resend; provide its secret/API key as a Cloudflare secret | Milestone 3, Task 3.3 |
-| 9 | Choose and purchase the domain via Cloudflare Registrar | Milestone 4, Task 4.1 |
+| 9 | Choose and purchase the domain via Cloudflare Registrar | Milestone 4, Task 4.1. **Done (user, 2026-11-30; recorded in 2.30):** `shaharasher.com`, bought at Cloudflare Registrar. Auto-renew on (renews on 2027-10-31), WHOIS redaction on, DNSSEC enabled (pending at the time), the zone shows as Active. No DNS records added and nothing connected to the Worker yet: that's 4.2 |
 | 10 | Create a local `.env` (from `.env.example`) with your real `CV_PHONE`; add `CV_PHONE` as a GitHub Actions secret | Before Milestone 1, Task 1.2 (local), and Task 1.5 (CI secret) |
 | 11 | Before making the repo public: delete the stale remote branch `ci/deploy`; then change the repo visibility to public | Task 2.16 (user decision in 2.5: make it public once the MVP is live; the pre-commit hook from 2.4c is already in place). `ci/deploy` is already gone (checked in 2.16). **Unblocked (2.24):** #13 and #14 are decided and the pre-public audit is done; nothing else waits. **Done (user, 2026-11-26; recorded in 2.27):** `gh repo edit --visibility public`, verified PUBLIC |
 | 12 | Right after making it public: enable secret scanning + push protection and Dependabot alerts; confirm the `main` ruleset from Task 2.17 now shows as enforced (created by the user in 2.17: a PR is required, the `build` check must pass, the branch must be up to date, and force pushes and deletion are blocked; this deliberately reverses the earlier "no required PRs, no required status checks" wording, since direct pushes to `main` are no longer the workflow); check that PRs from forks need approval before they run Actions (Settings → Actions → General) | Task 2.16 (right after #11). **Done (user, 2026-11-26, verified with `gh api`; recorded in 2.27):** Secret Protection (secret scanning) and push protection on; Dependabot alerts on, Dependabot security-update PRs off on purpose (fixes go through tasks, as in 2.26); the `protect-main` ruleset is Active and enforced (restrict deletions, require a PR, require the `build` check with up-to-date branches, block force pushes); fork PR workflows need approval for all external contributors; workflow permissions are read-only, and Actions can't create or approve PRs |
@@ -2013,6 +2013,53 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
     - Tests: `npm test` 805 → 828 (`tests/deps-report.test.ts`, 22 new; `tests/site-health.test.ts`, 1 new). e2e
       454 → 454 on Windows and on Linux. No spec, site, CSP or workflow change, so no `--repeat-each` run.
 
+- [x] **2.30 A stable `npm outdated` check, and the 2026-11-30 decisions** — The `npm outdated` line flipped on the
+  same `package-lock.json`. On 2026-11-29 and 11-30, runs right after `npm ci` (in Claude Code) gave 16 outdated with
+  2 behind a major (WARN). Runs right after `gh pr merge` (in the user's cmd) gave 6, all within their major (OK). A
+  check that changes with nothing behind it can't be trusted.
+  - Files: `scripts/health/site-health.ts`, `scripts/health/deps-report.ts`, `scripts/health/check-site-health.ts`,
+    `tests/site-health.test.ts`, `tests/deps-report.test.ts`, `.claude/skills/deps-fix/SKILL.md`,
+    `docs/design-doc.md` §16, this file.
+  - **Done (2026-12-01).**
+    - **Investigation (read-only):**
+      - Every run here gave the same 16: `npm outdated --json` directly 3 times, `npm run health`,
+        `npm run deps:report`, alongside `npm audit` / `npm ls`, through `cmd.exe /c`, with `HOME` unset, and with
+        `--prefer-online`.
+      - The env from `npm run` adds only path-type `npm_config_*` values. There's no `.npmrc` anywhere, and one
+        node/npm (22.23.5 / 10.8.1).
+      - A stale registry view can't give 6. `js-yaml` 5 (2026-06-20) and `typescript` 7 (2026-07-08) are the oldest
+        newer releases of the 16, so a view old enough to hide them would hide all 16.
+      - `node_modules` state can't either: both are listed only because `latest` is ahead.
+      - The 6 runs aren't in any Claude Code transcript. The user ran them in cmd, and they weren't reproduced.
+    - **The mechanism that fits:** npm 10.8.1 `lib/commands/outdated.js` leaves out a package without any error when
+      its packument can't be resolved. It means to skip ETARGET, E404 and E403, but the code lists E404 twice. A
+      failed fetch for some packages gives a shorter list that looks clean. A separate gap: an `{"error": …}` reply
+      was counted as "1 outdated".
+    - **Fix (user's choice: one shared reader plus guards):**
+      - `readOutdated()` in `site-health.ts` is used by both reports (`OutdatedEntry`, `behindMajor()` and
+        `outdatedEntries()` moved there from `deps-report.ts`).
+      - It runs `npm outdated --json --prefer-online --loglevel=http`, which replaces the old command in both
+        allow-lists (still read-only). `--prefer-online` revalidates every cached packument, and the http log has
+        one `npm http fetch GET <status> <url>` line per packument.
+      - Every direct registry dependency in `package.json` must have a 2xx or 304 fetch. If one doesn't, the line is
+        a WARN: "npm couldn't check N: name (HTTP 403), …".
+      - No http log lines at all (a future log format) is one WARN: "couldn't read npm's http log lines; the outdated
+        check can't be verified".
+      - An `{"error": …}` reply or non-JSON output is an error line.
+      - `npm run health` now gets `package.json` from its CLI.
+    - **After the change:** `npm run health` and `npm run deps:report` gave 16 outdated, 2 behind a major on 3 runs
+      in a row, and again after `npm ci`. All 23 direct dependencies were fetched each time.
+    - **If the 6 comes back** (for example in cmd after a merge), the WARN names the skipped packages and the HTTP
+      status. That's the evidence that's missing today.
+    - **Decided (user, 2026-11-30):**
+      - **Domain:** action item #9 and 4.1 are done, and 4.2 has a note. `shaharasher.com` was bought at Cloudflare
+        Registrar on 2026-11-30.
+      - **Project pages:** 3.1 and 3.2 are deferred (kept, not deleted), so action item #7 isn't needed for now, and
+        3.5 now covers the contact form (3.3) only. design-doc §16 Phase 2 has a matching deferral line.
+    - Also seen, out of scope: `npm audit` reported 1 critical vulnerability on 2026-12-01. That's for `/deps-fix`.
+    - Tests: `npm test` 828 → 837 (`tests/site-health.test.ts` 6 new, `tests/deps-report.test.ts` 3 new). e2e
+      454 → 454 on Windows and on Linux. No spec, site, CSP or workflow change, so no `--repeat-each` run.
+
 ## Fun (after MVP)
 
 Small extras for curious visitors, added after the MVP is live (2.16) and before Milestone 3. None of them
@@ -2499,7 +2546,8 @@ Note: the `>_` favicon for terminal view was done as Task 2.21b.
 
 ## Milestone 3 — Depth (design-doc §16 Phase 2)
 
-- [ ] **3.1 Log Analytics Platform project page + architecture diagram** — User drafts TL;DR/problem/decisions/trade-offs text and architecture description; Claude Code builds `ArchitectureDiagram.astro` (SVG) and the MDX/page wiring around it.
+- [ ] **3.1 Log Analytics Platform project page + architecture diagram** — **Deferred (user, 2026-11-30: no
+  project pages for now).** Kept as planned below, for later. User drafts TL;DR/problem/decisions/trade-offs text and architecture description; Claude Code builds `ArchitectureDiagram.astro` (SVG) and the MDX/page wiring around it.
   - Files: `src/content/projects/log-analytics-platform.mdx`, `src/components/ArchitectureDiagram.astro`, `src/pages/projects/[slug].astro`, `astro.config.mjs` + `package.json` (`@astrojs/mdx`).
   - Note (from 2.4): add `@astrojs/mdx` here (moved from 2.4) and confirm the `projects` collection now
     reads `.mdx` and validates its frontmatter. Then check whether the quiet glob wrapper
@@ -2513,7 +2561,8 @@ Note: the `>_` favicon for terminal view was done as Task 2.21b.
   - Note (from 2.13, re-homed in 2.16): add the new page to `SITEMAP_PATHS` (`src/lib/seo.ts`).
   - Depends on: 2.4; needs action item #7.
 
-- [ ] **3.2 Table-migration case study** — User drafts the narrative; Claude Code handles layout/MDX wiring.
+- [ ] **3.2 Table-migration case study** — **Deferred (user, 2026-11-30: no project pages for now).** Kept as
+  planned below, for later. User drafts the narrative; Claude Code handles layout/MDX wiring.
   - Files: `src/content/case-studies/table-migration.mdx`, `src/pages/case-studies/[slug].astro`, `src/content.config.ts`.
   - Note (from 2.4): the `case-studies` collection (with its frontmatter schema) is added here, not in 2.4.
   - Note (from 2.6): add the "Read the migration case study →" link (design-doc §5.1) to the homepage
@@ -2632,16 +2681,23 @@ Note: the `>_` favicon for terminal view was done as Task 2.21b.
     first paint with two browsers on one `wrangler dev` (swap at ~296 ms). Peak 1.96 GiB. `workers: 1` stays; don't
     retry without a new reason.
 
-- [ ] **3.5 Depth deploy + verification** — Same screenshot/Lighthouse pass as 2.16, plus new pages and contact form tested live.
-  - Depends on: 3.1–3.4.
+- [ ] **3.5 Depth deploy + verification** — Same screenshot/Lighthouse pass as 2.16, plus the contact form (3.3)
+  tested live.
+  - Depends on: 3.3, 3.4. (Was 3.1–3.4 with the new pages; narrowed in 2.30 after 3.1–3.2 were deferred. If they
+    come back, their pages join this pass.)
 
 ## Milestone 4 — Launch (design-doc §16 Phase 3)
 
-- [ ] **4.1 Domain purchase** — Action item #9. Buy via Cloudflare Registrar.
+- [x] **4.1 Domain purchase** — Action item #9. Buy via Cloudflare Registrar.
+  - **Done (user, 2026-11-30; recorded in 2.30):** `shaharasher.com` at Cloudflare Registrar. Auto-renew on (renews
+    on 2027-10-31), WHOIS redaction on, DNSSEC enabled (pending at the time), the zone shows as Active. No DNS
+    records added and nothing connected to the Worker yet: that's 4.2.
 
 - [ ] **4.2 Point domain at the site, update links**
   - Files: `wrangler.jsonc`/Cloudflare dashboard routes, `src/data/resume.yaml`, LinkedIn/GitHub profile links.
   - Depends on: 4.1.
+  - Note (from 2.30): the domain is `shaharasher.com`. DNSSEC is on at the registrar. The user didn't add any DNS
+    records by hand. `LAUNCH_DATE` is still to be chosen by the user.
   - Note (from 2.13): change `site` in `astro.config.mjs` (one line; every absolute URL derives from it, and the OG
     image doesn't show the URL, so it needs no regenerating). Then remove `X-Robots-Tag: noindex` from
     `public/_headers` (keep robots.txt without any Disallow), and submit `https://<domain>/sitemap.xml` in Google
