@@ -2060,6 +2060,36 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
     - Tests: `npm test` 828 → 837 (`tests/site-health.test.ts` 6 new, `tests/deps-report.test.ts` 3 new). e2e
       454 → 454 on Windows and on Linux. No spec, site, CSP or workflow change, so no `--repeat-each` run.
 
+- [x] **2.31 Close the critical `cross-spawn` advisory** — The critical `npm audit` finding seen in 2.30, fixed with
+  `/deps-fix` (its first real run).
+  - Files: `package-lock.json`, this file. `package.json` unchanged.
+  - **Done (2026-12-01).**
+    - **Finding:** GHSA-ghv9-86vm-4v8m (critical, CWE-78). `cross-spawn` `>=7.0.0 <7.1.0`, first patched 7.1.0. On
+      Windows, a crafted argument to a batch file (other than an npm shim in `node_modules/.bin`) could break out of
+      its quotes and run commands. Chain: `eslint@10.15.0` › `cross-spawn@7.0.6`, the only copy. The advisory was
+      published 2026-12-01 02:58 UTC, so Dependabot had no alert yet (0 open); only `npm audit` saw it.
+    - **Reachability: dev-only, not reachable.** ESLint calls `cross-spawn` only for `--inspect-config` (runs `npx
+      @eslint/config-inspector@latest`) and `--env-info` (fixed version commands). `npm run lint` is `eslint .`, which
+      uses neither, and no path passes untrusted input. Not in `dist/`. Fixed anyway: this machine runs Windows.
+    - **Fix: a lockfile-only refresh, not an override (user's choice).** The plan proposed an override
+      (`"cross-spawn": "^7.1.0"`), since the latest ESLint (10.16.0) still asks for `^7.0.6`. The user pointed out
+      that 7.1.2 is inside that range, so `npm update cross-spawn` was enough. It was run for that one package with
+      the user's explicit approval (the skill otherwise forbids `npm update`). It changed only the `cross-spawn` entry
+      in `package-lock.json` (7.0.6 → 7.1.2, same three dependencies), `npm ci` was clean, and `--lock-diff` found
+      no new packages or copies. Still no `overrides` in the project.
+    - **Before → after:** `npm audit` 1 critical → 0. Dependabot 0 → 0 open (no alert had been opened). `cross-spawn`
+      7.0.6 → 7.1.2. No direct dependency changed.
+    - `npm run health` after the change: 20 OK, 2 WARN (this task's lockfile; `js-yaml` and `typescript` a major
+      behind, as before), 0 FAIL.
+    - **Follow-ups for `/deps-fix` (not done here):**
+      - `npm run deps:report` printed "Fixed in: no fix yet" for this advisory, but the advisory has
+        `first_patched_version` 7.1.0 and `npm audit` says `fixAvailable: true`. It seems to miss the fixed version
+        when an advisory is only in `npm audit` and not yet in Dependabot.
+      - Step d should consider a lockfile-only refresh (the fixed version is inside every parent's range) before it
+        proposes an override, and the skill's "never `npm update`" rule needs a scoped exception for it.
+    - Tests: `npm test` 837 → 837. e2e 454 → 454 on Windows and on Linux. No spec, site, CSP or workflow change, so
+      no `--repeat-each` run.
+
 ## Fun (after MVP)
 
 Small extras for curious visitors, added after the MVP is live (2.16) and before Milestone 3. None of them
