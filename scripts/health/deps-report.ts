@@ -4,8 +4,12 @@
 //   - open Dependabot alerts, and open secret-scanning alerts (a count only);
 //   - npm audit, npm outdated, and the chains that pull each vulnerable package in (one npm ls --all --json);
 //   - per finding: installed copies, the vulnerable range, the fixed version, a dev-only / prod-dep hint, flags
-//     (direct, major, no-fix) and, for a direct dependency, the install command that keeps package.json's version
-//     style (installCommand()).
+//     (direct, major, no-fix, lockfile-only) and, for a direct dependency, the install command that keeps package.json's
+//     version style (installCommand()).
+// The fixed version comes from Dependabot, else from npm audit's vulnerable range (its exclusive upper bound), else
+// from GitHub's advisory API (GET /advisories/<GHSA>). "no fix yet" only when the sources that know say so (Task 2.32).
+// lockfile-only: the fixed version is inside every parent's range in package-lock.json, so `npm update <pkg>` (the
+// lockfile alone) is enough and no override is needed (the cross-spawn case of Task 2.31).
 // lockDiff() compares two lockfiles (npm run deps:report -- --lock-diff: HEAD against the working file), so the skill
 // can stop when an update adds a package or a second copy of one.
 //
@@ -17,17 +21,21 @@ import {
   type CheckResult,
   type Env,
   type Exec,
+  type LockPackages,
+  type NodeModulesState,
   type OutdatedEntry,
   type PackageJson,
   type RunCommand,
   CommandFailedError,
-  OUTDATED_RECHECK_TODO,
+  NODE_MODULES_TODO,
   SEVERITIES,
   behindMajor,
   commandRunner,
   describeError,
   gitHub,
+  nodeModulesLine,
   outdatedProblem,
+  outdatedRecheckTodo,
   readOutdated,
   REPO,
   satisfiesRange,
@@ -64,27 +72,146 @@ function major(version: string | null | undefined): number | null {
   return match ? Number(match[1]) : null;
 }
 
+const PARTIAL = /^v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:[-+][\w.-]+)?$/;
+
 /**
- * Whether a version is in a vulnerable range, in GitHub's form (`>= 7.0.0, < 7.30.1`) or npm audit's
- * (`<7.30.1`, `7.0.0 - 7.30.0`, `… || …`). null when the range can't be read.
+ * One comparator of an npm or GitHub range as plain comparators for satisfiesRange(): `^1.2.3`, `~1.2`, `1.x`, `1`,
+ * `>=1.2`, `<7.1.0`. '' means "any version"; null means it can't be read (prereleases are compared by their numbers).
+ */
+function expandComparator(token: string): string | null {
+  const parts = /^(\^|~>?|>=|<=|>|<|=)?(.*)$/.exec(token);
+  const operator = parts?.[1] ?? '';
+  const match = PARTIAL.exec(parts?.[2] ?? '');
+  if (!match) return null;
+  const numbers = [match[1], match[2], match[3]].map((part) =>
+    part === undefined || /^[xX*]$/.test(part) ? null : Number(part),
+  );
+  const missing = numbers.indexOf(null);
+  const count = missing === -1 ? 3 : missing;
+  const [M = 0, m = 0, p = 0] = numbers.slice(0, count) as number[];
+  const base = `${M}.${m}.${p}`;
+  const next = count === 1 ? `${M + 1}.0.0` : `${M}.${m + 1}.0`;
+  if (count === 0) return operator === '<' || operator === '>' ? null : '';
+  if (operator === '^') {
+    const upper = M > 0 || count === 1 ? `${M + 1}.0.0` : m > 0 || count === 2 ? `0.${m + 1}.0` : `0.0.${p + 1}`;
+    return `>=${base} <${upper}`;
+  }
+  if (operator.startsWith('~')) return `>=${base} <${next}`;
+  if (count === 3) return `${operator === '' ? '=' : operator}${base}`;
+  if (operator === '' || operator === '=') return `>=${base} <${next}`;
+  if (operator === '>=' || operator === '<') return `${operator}${base}`;
+  return operator === '>' ? `>=${next}` : `<${next}`;
+}
+
+/** The comparator tokens of one `||` alternative: GitHub's `>= 7.0.0, < 7.1.0` and npm's `>=7.0.0 <7.1.0` alike. */
+function comparatorTokens(alternative: string): string[] {
+  const text = alternative.trim();
+  const hyphen = /^(\S+)\s+-\s+(\S+)$/.exec(text);
+  if (hyphen) return [`>=${hyphen[1]}`, `<=${hyphen[2]}`];
+  return text
+    .replace(/(>=|<=|~>|>|<|=|\^|~)\s+/g, '$1')
+    .split(/[\s,]+/)
+    .filter(Boolean);
+}
+
+/**
+ * Whether a version is in a range: a vulnerable range in GitHub's form (`>= 7.0.0, < 7.30.1`) or npm audit's
+ * (`<7.30.1`, `7.0.0 - 7.30.0`, `… || …`), or a dependency spec from package-lock.json (`^7.0.6`, `~1.2`, `1.x`, `*`).
+ * null when the range can't be read.
  */
 export function inRange(version: string, range: string): boolean | null {
   try {
     return range.split('||').some((alternative) => {
-      const text = alternative.trim();
-      if (text === '' || text === '*') return true;
-      const hyphen = /^(\S+)\s+-\s+(\S+)$/.exec(text);
-      const normalized = hyphen
-        ? `>=${hyphen[1]} <=${hyphen[2]}`
-        : text
-            .split(/\s*,\s*/)
-            .map((part) => part.replace(/^(>=|<=|>|<|=)\s+/, '$1'))
-            .join(' ');
-      return satisfiesRange(version, normalized);
+      const expanded = comparatorTokens(alternative).map(expandComparator);
+      if (expanded.some((part) => part === null)) throw new Error(`unreadable range: ${range}`);
+      const normalized = expanded.filter(Boolean).join(' ');
+      return normalized === '' || satisfiesRange(version, normalized);
     });
   } catch {
     return null;
   }
+}
+
+/**
+ * The first fixed version a vulnerable range implies: the exclusive upper bound (`<7.1.0`) of the alternative that
+ * holds the installed vulnerable copies (the highest one if they're in several). null when there's no such bound (`<=`,
+ * open-ended, unreadable): then the advisory API is asked instead.
+ */
+export function fixedFromRange(range: string | null, vulnerableVersions: string[]): string | null {
+  if (!range) return null;
+  const alternatives = range
+    .split('||')
+    .map((alternative) => alternative.trim())
+    .filter(Boolean);
+  const holding = alternatives.filter((alternative) =>
+    vulnerableVersions.some((version) => inRange(version, alternative) === true),
+  );
+  const picked = holding.length > 0 ? holding : alternatives;
+  let highest: string | null = null;
+  for (const alternative of picked) {
+    const bound = comparatorTokens(alternative)
+      .map((token) => /^<v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-[\w.]+)?$/.exec(token))
+      .find((match) => match !== null);
+    if (!bound) return null;
+    const version = `${bound[1]}.${bound[2] ?? 0}.${bound[3] ?? 0}`;
+    if (highest === null || satisfiesRange(version, `>${highest}`)) highest = version;
+  }
+  return highest;
+}
+
+export interface ParentRange {
+  /** The package that asks for it ("eslint"), or "(root)" for package.json. */
+  parent: string;
+  range: string;
+}
+
+/** Where `name` resolves from a lockfile location, the way Node looks it up: own node_modules, then each one up. */
+function resolveFrom(lock: LockPackages, location: string, name: string): string | null {
+  let base = location;
+  for (;;) {
+    const candidate = base ? `${base}/node_modules/${name}` : `node_modules/${name}`;
+    if (candidate in lock) return candidate;
+    if (!base) return null;
+    const index = base.lastIndexOf('/node_modules/');
+    base = index === -1 ? '' : base.slice(0, index);
+  }
+}
+
+function nameAt(location: string): string {
+  return location.slice(location.lastIndexOf('node_modules/') + 'node_modules/'.length);
+}
+
+/**
+ * Every package in the lockfile that asks for `name` (dependencies, optional or peer; package.json's dev ones too) and
+ * resolves to a copy isVulnerable() doesn't rule out, with the range it asks for.
+ */
+export function parentRanges(
+  lock: LockPackages,
+  name: string,
+  isVulnerable: (version: string) => boolean | null,
+): ParentRange[] {
+  const found: ParentRange[] = [];
+  for (const [location, info] of Object.entries(lock)) {
+    const range =
+      info.dependencies?.[name] ??
+      info.optionalDependencies?.[name] ??
+      info.peerDependencies?.[name] ??
+      (location === '' ? info.devDependencies?.[name] : undefined);
+    if (range === undefined) continue;
+    const resolved = resolveFrom(lock, location, name);
+    const version = resolved ? lock[resolved]?.version : undefined;
+    if (!version || isVulnerable(version) === false) continue;
+    found.push({ parent: location === '' ? '(root)' : nameAt(location), range });
+  }
+  return found;
+}
+
+/** Whether package.json's overrides mention the package anywhere (top level or nested). */
+function hasOverride(overrides: unknown, name: string): boolean {
+  if (overrides === null || typeof overrides !== 'object') return false;
+  return Object.entries(overrides).some(
+    ([key, value]) => key === name || key.startsWith(`${name}@`) || hasOverride(value, name),
+  );
 }
 
 const PACKAGE_NAME = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i;
@@ -186,7 +313,21 @@ interface AuditReport {
   error?: { summary?: string };
 }
 
-export type Flag = 'direct' | 'major' | 'no-fix';
+/** GET /advisories/<GHSA> (GitHub's global advisory database), the fields read here. */
+interface GlobalAdvisory {
+  vulnerabilities?: {
+    package?: { ecosystem?: string; name?: string };
+    vulnerable_version_range?: string | null;
+    first_patched_version?: string | { identifier?: string } | null;
+  }[];
+}
+
+/** What the advisory API says for one advisory and package: one entry per vulnerable range it lists. */
+export type AdvisoryFixes = Map<string, { range: string | null; patched: string | null }[]>;
+
+export const advisoryKey = (ghsa: string, name: string) => `${ghsa}|${name}`;
+
+export type Flag = 'direct' | 'major' | 'no-fix' | 'lockfile-only';
 
 export interface Finding {
   /** GHSA id, or the advisory title when there is none. */
@@ -196,15 +337,20 @@ export interface Finding {
   severity: string;
   sources: ('Dependabot' | 'npm audit')[];
   vulnerableRange: string | null;
-  /** The first patched version (Dependabot), or null. */
+  /** The first patched version (Dependabot, npm audit's range, or the advisory API), or null. */
   fixedIn: string | null;
+  /** The lockfile's parents of the vulnerable copies and the ranges they ask for (for lockfile-only). */
+  parents: ParentRange[];
   /** npm audit's fix, e.g. "wrangler@4.153.0" (a parent bump), or null. */
   fixVia: string | null;
   installed: { version: string; vulnerable: boolean | null }[];
   chains: string[];
   scope: ScopeHint;
   flags: Flag[];
-  /** For a direct dependency (or a direct parent from npm audit's fix): the command that keeps the version style. */
+  /**
+   * For a direct dependency (or a direct parent from npm audit's fix): the command that keeps the version style. For a
+   * lockfile-only finding: `npm update <pkg>`.
+   */
   installAs: string | null;
 }
 
@@ -224,7 +370,10 @@ export interface DepsOptions {
   token: string | null;
   tokenProblem?: string;
   packageJson: PackageJson;
-  nodeModulesExists: boolean;
+  /** nodeModulesState() of the working copy (readNodeModules() in exec.ts). */
+  nodeModules: NodeModulesState;
+  /** package-lock.json's `packages`, for the parents' ranges (lockfile-only); null when it can't be read. */
+  lockPackages: LockPackages | null;
   timeoutMs?: number;
 }
 
@@ -244,6 +393,8 @@ async function readCommandJson<T>(run: RunCommand, command: string[]): Promise<T
 }
 
 const GHSA = /GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}/i;
+/** A whole GHSA id, and nothing else: only this goes into the advisory API's path. */
+const GHSA_ID = /^GHSA(?:-[a-z0-9]{4}){3}$/i;
 const RANK: Record<string, number> = Object.fromEntries(SEVERITIES.map((level, i) => [level, i]));
 
 function rank(severity: string): number {
@@ -259,7 +410,7 @@ async function settle<T>(name: string, read: () => Promise<{ data: T; detail: st
   }
 }
 
-async function preconditions(run: RunCommand, nodeModulesExists: boolean): Promise<CheckResult[]> {
+async function preconditions(run: RunCommand, nodeModules: NodeModulesState): Promise<CheckResult[]> {
   const lines: CheckResult[] = [];
   try {
     const result = await run('git', 'rev-parse', '--abbrev-ref', 'HEAD');
@@ -299,10 +450,12 @@ async function preconditions(run: RunCommand, nodeModulesExists: boolean): Promi
   } catch (error) {
     lines.push({ name: 'Working tree', ...describeError(error) });
   }
+  // The same rule as npm run health's node_modules line; here it's a FAIL, since the plan rests on the tree.
+  const modules = nodeModulesLine(nodeModules);
   lines.push(
-    nodeModulesExists
-      ? { name: 'node_modules', status: 'OK', detail: 'installed' }
-      : { name: 'node_modules', status: 'FAIL', detail: 'missing', todo: 'Run npm ci (never npm i), then run again.' },
+    modules.ok
+      ? { name: 'node_modules', status: 'OK', detail: modules.detail }
+      : { name: 'node_modules', status: 'FAIL', detail: modules.detail, todo: NODE_MODULES_TODO },
   );
   return lines;
 }
@@ -317,16 +470,20 @@ interface Draft {
   fixedIn: string | null;
   noPatch: boolean;
   fixVia: { name?: string; version?: string; isSemVerMajor?: boolean } | null;
-  auditNoFix: boolean;
   scope?: string;
 }
 
-/** Merges Dependabot alerts and npm audit advisories (by GHSA and package) into findings. */
+/**
+ * Merges Dependabot alerts and npm audit advisories (by GHSA and package) into findings. advisoryFixes holds what the
+ * advisory API said for findings neither source gave a version for; lockPackages gives the parents' ranges.
+ */
 export function buildFindings(
   alerts: DependabotAlert[] | null,
   audit: AuditReport | null,
   tree: LsNode | null,
   pkg: PackageJson,
+  advisoryFixes: AdvisoryFixes = new Map(),
+  lockPackages: LockPackages | null = null,
 ): { findings: Finding[]; through: string[] } {
   const drafts = new Map<string, Draft>();
   const draft = (advisory: string, name: string, init: () => Draft) => {
@@ -352,7 +509,6 @@ export function buildFindings(
       fixedIn: null,
       noPatch: false,
       fixVia: null,
-      auditNoFix: false,
     }));
     entry.sources.add('Dependabot');
     entry.range = alert.security_vulnerability?.vulnerable_version_range ?? entry.range;
@@ -383,13 +539,11 @@ export function buildFindings(
         fixedIn: null,
         noPatch: false,
         fixVia: null,
-        auditNoFix: false,
       }));
       item.sources.add('npm audit');
       item.range ??= via.range ?? entry.range ?? null;
       item.summary ||= via.title ?? '';
       if (typeof entry.fixAvailable === 'object') item.fixVia = entry.fixAvailable;
-      item.auditNoFix = entry.fixAvailable === false;
     }
   }
 
@@ -401,24 +555,55 @@ export function buildFindings(
       vulnerable: entry.range ? inRange(version, entry.range) : null,
     }));
     const vulnerableCopies = copies.filter((copy) => !entry.range || inRange(copy.version, entry.range) !== false);
+    const vulnerableVersions = installed.filter((copy) => copy.vulnerable !== false).map((copy) => copy.version);
     const chains = [...new Set((vulnerableCopies.length ? vulnerableCopies : copies).map(chainText))];
     const direct = entry.package in (pkg.dependencies ?? {}) || entry.package in (pkg.devDependencies ?? {});
     const specOf = (name: string) => pkg.dependencies?.[name] ?? pkg.devDependencies?.[name];
-    const installedMajor = Math.max(
-      ...installed.filter((copy) => copy.vulnerable !== false).map((copy) => major(copy.version) ?? -1),
-      -1,
-    );
-    const fixMajor = major(entry.fixedIn);
+
+    // The fixed version: Dependabot's, else npm audit's range bound, else the advisory API's (Task 2.32).
+    let fixedIn = entry.fixedIn;
+    if (fixedIn === null && !entry.noPatch && entry.sources.has('npm audit')) {
+      fixedIn = fixedFromRange(entry.range, vulnerableVersions);
+    }
+    let apiSaysNone = false;
+    const fromApi = advisoryFixes.get(advisoryKey(entry.advisory, entry.package)) ?? [];
+    if (fixedIn === null && fromApi.length > 0) {
+      const match =
+        fromApi.find(
+          (item) => item.range && vulnerableVersions.some((version) => inRange(version, item.range ?? '') === true),
+        ) ?? fromApi[0];
+      fixedIn = match?.patched ?? null;
+      apiSaysNone = match?.patched === null;
+    }
+
+    const installedMajor = Math.max(...vulnerableVersions.map((version) => major(version) ?? -1), -1);
+    const fixMajor = major(fixedIn);
     const isMajor =
       (fixMajor !== null && installedMajor >= 0 && fixMajor > installedMajor) || entry.fixVia?.isSemVerMajor === true;
-    const noFix = entry.fixedIn === null && (entry.noPatch || (entry.auditNoFix && entry.fixVia === null));
+    // "no fix yet" only when the sources that know say so: Dependabot, or the advisory API after npm audit had none.
+    const noFix = fixedIn === null && (entry.noPatch || (apiSaysNone && entry.fixVia === null));
+
+    const parents = lockPackages
+      ? parentRanges(lockPackages, entry.package, (version) => (entry.range ? inRange(version, entry.range) : null))
+      : [];
+    // lockfile-only: the fix is inside every parent's range, so npm update <pkg> needs no package.json change.
+    const fix = fixedIn;
+    const lockfileOnly =
+      fix !== null &&
+      !direct &&
+      !hasOverride(pkg.overrides, entry.package) &&
+      parents.length > 0 &&
+      parents.every((parent) => inRange(fix, parent.range) === true);
+
     const flags: Flag[] = [
       ...(direct ? (['direct'] as const) : []),
       ...(isMajor ? (['major'] as const) : []),
       ...(noFix ? (['no-fix'] as const) : []),
+      ...(lockfileOnly ? (['lockfile-only'] as const) : []),
     ];
     let installAs: string | null = null;
-    if (direct && entry.fixedIn) installAs = installCommand(entry.package, entry.fixedIn, specOf(entry.package));
+    if (direct && fixedIn) installAs = installCommand(entry.package, fixedIn, specOf(entry.package));
+    else if (lockfileOnly && PACKAGE_NAME.test(entry.package)) installAs = `npm update ${entry.package}`;
     else if (entry.fixVia?.name && entry.fixVia.version && entry.fixVia.name !== entry.package) {
       installAs = installCommand(entry.fixVia.name, entry.fixVia.version, specOf(entry.fixVia.name));
     }
@@ -429,7 +614,8 @@ export function buildFindings(
       severity: entry.severity,
       sources: [...entry.sources].sort(),
       vulnerableRange: entry.range,
-      fixedIn: entry.fixedIn,
+      fixedIn,
+      parents,
       fixVia: entry.fixVia?.name && entry.fixVia.version ? `${entry.fixVia.name}@${entry.fixVia.version}` : null,
       installed,
       chains,
@@ -459,7 +645,7 @@ export async function runDepsReport(options: DepsOptions): Promise<DepsReport> {
   const github = gitHub(options.fetch, options.token, options.tokenProblem ?? 'not logged in', timeoutMs);
 
   const [pre, dependabot, secrets, audit, outdated, tree] = await Promise.all([
-    preconditions(run, options.nodeModulesExists),
+    preconditions(run, options.nodeModules),
     settle('Dependabot alerts', async () => {
       const data = await github.json<DependabotAlert[]>(`${API_REPO}/dependabot/alerts?state=open&per_page=100`);
       const counts = severityCounts(
@@ -510,9 +696,60 @@ export async function runDepsReport(options: DepsOptions): Promise<DepsReport> {
   }
   if (outdated.data && outdatedProblem(outdated.data) !== null) {
     outdated.line.status = 'WARN';
-    outdated.line.todo = OUTDATED_RECHECK_TODO;
+    outdated.line.todo = outdatedRecheckTodo(options.nodeModules);
   }
-  const { findings, through } = buildFindings(dependabot.data, audit.data, tree.data, options.packageJson);
+  const lockPackages = options.lockPackages;
+  const first = buildFindings(dependabot.data, audit.data, tree.data, options.packageJson, new Map(), lockPackages);
+
+  // An advisory only npm audit has seen, with no version in its range: ask GitHub's advisory database (Task 2.32).
+  const lookups = [
+    ...new Set(
+      first.findings
+        .filter((finding) => finding.fixedIn === null && finding.sources.join() === 'npm audit')
+        .map((finding) => finding.advisory)
+        .filter((advisory) => GHSA_ID.test(advisory)),
+    ),
+  ];
+  if (lookups.length === 0) return { preconditions: pre, sources, ...first, outdated: outdated.data?.entries ?? [] };
+
+  const advisoryFixes: AdvisoryFixes = new Map();
+  const results = await Promise.allSettled(
+    lookups.map(async (ghsa) => {
+      const advisory = await github.json<GlobalAdvisory>(`advisories/${ghsa}`);
+      for (const vulnerability of advisory.vulnerabilities ?? []) {
+        const name = vulnerability.package?.name;
+        if (!name || (vulnerability.package?.ecosystem ?? 'npm') !== 'npm') continue;
+        const raw = vulnerability.first_patched_version;
+        const text = typeof raw === 'string' ? raw : (raw?.identifier ?? null);
+        // A value that isn't a version is "unknown", not "no fix": it's left out.
+        if (text !== null && !VERSION.test(text.trim())) continue;
+        const key = advisoryKey(ghsa, name);
+        advisoryFixes.set(key, [
+          ...(advisoryFixes.get(key) ?? []),
+          { range: vulnerability.vulnerable_version_range ?? null, patched: text?.trim() ?? null },
+        ]);
+      }
+    }),
+  );
+  const failures = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+  const looked = `${lookups.length} looked up (no version in npm audit's range)`;
+  sources.push(
+    failures.length === 0
+      ? { name: 'GitHub advisories', status: 'OK', detail: looked }
+      : {
+          name: 'GitHub advisories',
+          ...describeError(failures[0]),
+          detail: `${looked}; ${failures.length} failed: ${describeError(failures[0]).detail}`,
+        },
+  );
+  const { findings, through } = buildFindings(
+    dependabot.data,
+    audit.data,
+    tree.data,
+    options.packageJson,
+    advisoryFixes,
+    lockPackages,
+  );
   return { preconditions: pre, sources, findings, through, outdated: outdated.data?.entries ?? [] };
 }
 
@@ -552,7 +789,9 @@ export function formatDepsReport(report: DepsReport, mask: (text: string) => str
           )
           .join(', ') || 'not installed';
       const more = finding.chains.length > MAX_CHAINS ? `; +${finding.chains.length - MAX_CHAINS} more` : '';
-      const fixed = finding.fixedIn ?? (finding.fixVia ? `via ${finding.fixVia}` : 'no fix yet');
+      const fixed =
+        finding.fixedIn ??
+        (finding.fixVia ? `via ${finding.fixVia}` : finding.flags.includes('no-fix') ? 'no fix yet' : 'unknown');
       // Masked before it's cut, so a secret can't survive as a fragment too short to recognize.
       const advisory = finding.summary
         ? `${finding.advisory}: ${mask(finding.summary).slice(0, 80)}`
@@ -578,6 +817,15 @@ export function formatDepsReport(report: DepsReport, mask: (text: string) => str
     });
     lines.push('');
   }
+  report.findings.forEach((finding, i) => {
+    if (!finding.flags.includes('lockfile-only')) return;
+    const ranges = finding.parents.map((parent) => `${parent.parent} ${parent.range}`).join(', ');
+    lines.push(
+      `Lockfile-only (#${i + 1}): ${finding.package} ${finding.fixedIn} is inside every parent's range (${ranges}), ` +
+        `so \`npm update ${finding.package}\` is enough; no override needed.`,
+      '',
+    );
+  });
   if (report.through.length > 0)
     lines.push(`Also flagged by npm audit through those: ${report.through.join(', ')}.`, '');
 

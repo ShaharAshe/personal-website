@@ -1,7 +1,7 @@
 ---
 name: site-health
 description: >-
-  Read-only health report for the site, its GitHub repo and CI: local repo state, Node, npm audit/outdated, GitHub
+  Read-only health report for the site, its GitHub repo and CI: local repo state, node_modules, Node, npm audit/outdated, GitHub
   security alerts, deploy.yml runs and the daily build, the watchdog, the 60-day rule, anonymous public visibility of
   the profile and repo, repo settings, the live site, and open [daily build] issues. Prints OK / WARN / FAIL per check.
 disable-model-invocation: true

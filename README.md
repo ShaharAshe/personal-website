@@ -216,8 +216,8 @@ nothing. To run the same check by hand: `npm run check:staged`.
 | `npm run screenshots:doodles` | Review screenshots of every doodle (375px and 1280px, dark, light and terminal view, closed and with the bubble open), building `dist-doodle/` for each in turn |
 | `npm run test:live` | Live smoke run: a read-only subset of the e2e specs against the deployed site (`playwright.live.config.ts`) |
 | `npm run screenshots:live` | The same review screenshots, taken from the deployed site |
-| `npm run health` | Read-only health report (OK / WARN / FAIL): local repo, Node, npm audit/outdated, GitHub security alerts, CI runs and the daily build, the watchdog, the 60-day rule, anonymous public visibility of the profile and repo, repo settings, the live site. Uses `gh auth token` for the GitHub API. In Claude Code: `/site-health` |
-| `npm run deps:report` | Read-only dependency report behind `/deps-fix`: preconditions (a `task/*` branch, clean tree, `node_modules`), open Dependabot alerts (and a count of secret-scanning alerts), `npm audit`, packages behind a major, and per finding the chain that pulls it in, the fixed version, a dev-only / prod-dep hint and the install command that keeps `package.json`'s version style. `-- --lock-diff` lists packages an update added or duplicated in the lockfile |
+| `npm run health` | Read-only health report (OK / WARN / FAIL): local repo, `node_modules` (every direct dependency installed at the lockfile's version; `npm outdated` is skipped until it is), Node, npm audit/outdated, GitHub security alerts, CI runs and the daily build, the watchdog, the 60-day rule, anonymous public visibility of the profile and repo, repo settings, the live site. Uses `gh auth token` for the GitHub API. In Claude Code: `/site-health` |
+| `npm run deps:report` | Read-only dependency report behind `/deps-fix`: preconditions (a `task/*` branch, clean tree, `node_modules`), open Dependabot alerts (and a count of secret-scanning alerts), `npm audit`, packages behind a major, and per finding the chain that pulls it in, the fixed version (from Dependabot, `npm audit`'s range, or GitHub's advisory API), a dev-only / prod-dep hint and the install command that keeps `package.json`'s version style, or `npm update <pkg>` when the fix is inside every parent's range (`lockfile-only`). `-- --lock-diff` lists packages an update added or duplicated in the lockfile |
 | `npm run check` | On an existing build: `astro check` → lint → `npm test` → site checks → format check |
 | `npm run check:site` | Site checks: no phone in `dist/` or tracked files, phone present in the published PDF, no email in `dist/` |
 | `npm run check:staged` | The pre-commit check: no `CV_PHONE` number in staged changes (fails if `CV_PHONE` isn't set) |
@@ -340,7 +340,8 @@ for about 15 hours while everything looked normal to the logged-in owner (2026-1
 **Fixing dependency alerts.** When `/site-health` shows a Dependabot alert, an `npm audit` finding or a package behind
 a major, `/deps-fix` in Claude Code (on a `task/*` branch) fixes it the way Task 2.26 did: it reads
 `npm run deps:report`, checks whether each vulnerable package is reachable here (dev-only, build-time only, or shipped
-to the browser), proposes a plan, and updates only what I approve (majors and overrides each need their own yes). Then
+to the browser), proposes a plan, and updates only what I approve (majors and overrides each need their own yes; when
+the fix already fits every parent's range, a lockfile-only `npm update <pkg>` comes before any override). Then
 it runs the full verification and gives me the commit commands. Dependabot's own security-update PRs stay off.
 
 ## Project docs

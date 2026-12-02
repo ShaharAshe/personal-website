@@ -1929,6 +1929,8 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
   everything that can break the site without anyone noticing. Prompted by 2026-11-28: GitHub's automated anti-spam
   system flagged the account for about 15 hours. Logged in, everything looked normal. Logged out, the profile and the
   repo were 404, PRs started no workflows, and the Actions API listed 0 runs. None of the existing tools warned.
+  - How the incident ended: GitHub Support closed the ticket on 2026-12-01. Their security team had restricted the
+    account as a precaution during an account-hijacking investigation (details in 2.32).
   - Depends on: 2.27 (the watchdog, whose 60-day math it reuses).
   - Files: `.claude/skills/site-health/SKILL.md` (new), `scripts/health/site-health.ts` and
     `scripts/health/check-site-health.ts` (new), `tests/site-health.test.ts` (new), `package.json` (`health`),
@@ -2081,14 +2083,85 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
       7.0.6 → 7.1.2. No direct dependency changed.
     - `npm run health` after the change: 20 OK, 2 WARN (this task's lockfile; `js-yaml` and `typescript` a major
       behind, as before), 0 FAIL.
-    - **Follow-ups for `/deps-fix` (not done here):**
-      - `npm run deps:report` printed "Fixed in: no fix yet" for this advisory, but the advisory has
+    - **Follow-ups for `/deps-fix` (both done in 2.32):**
+      - [x] `npm run deps:report` printed "Fixed in: no fix yet" for this advisory, but the advisory has
         `first_patched_version` 7.1.0 and `npm audit` says `fixAvailable: true`. It seems to miss the fixed version
-        when an advisory is only in `npm audit` and not yet in Dependabot.
-      - Step d should consider a lockfile-only refresh (the fixed version is inside every parent's range) before it
-        proposes an override, and the skill's "never `npm update`" rule needs a scoped exception for it.
+        when an advisory is only in `npm audit` and not yet in Dependabot. **Done in 2.32**: the fixed version now
+        comes from npm audit's range, else the advisory API.
+      - [x] Step d should consider a lockfile-only refresh (the fixed version is inside every parent's range) before it
+        proposes an override, and the skill's "never `npm update`" rule needs a scoped exception for it. **Done in
+        2.32**: the `lockfile-only` flag, step d/e, and the scoped exception.
     - Tests: `npm test` 837 → 837. e2e 454 → 454 on Windows and on Linux. No spec, site, CSP or workflow change, so
       no `--repeat-each` run.
+
+- [x] **2.32 Four follow-up fixes to `/site-health` and `/deps-fix`, and the end of the 2026-11-28 incident** — The
+  2.30 mystery is solved, and 2.31's two follow-ups are done.
+  - Files: `scripts/health/site-health.ts`, `scripts/health/deps-report.ts`, `scripts/health/exec.ts`,
+    `scripts/health/check-site-health.ts`, `scripts/health/check-deps.ts`, `tests/site-health.test.ts`,
+    `tests/deps-report.test.ts`, `.claude/skills/deps-fix/SKILL.md`, `.claude/skills/site-health/SKILL.md`,
+    `README.md`, this file. No dependency, site, CSP, resume or workflow change.
+  - **Done (2026-12-02).**
+    - **The "6 outdated" of 2.30, solved (user):** `node_modules` was missing. The user deletes it to save disk
+      space, and `npm ls` showed all 23 direct dependencies as UNMET. Without it, `npm outdated` fetched only some
+      packuments and returned a partial list. After `npm ci` it was 16 again. The 2.30 guard caught it ("npm couldn't
+      check 17 … no registry response"), but its advice (`npm view <name> version`) pointed the wrong way.
+    - **1. A shared `node_modules` check.**
+      - `nodeModulesState()` in `site-health.ts`: every direct dependency must have `node_modules/<name>/package.json`
+        at the version `package-lock.json` records for it. A dependency with no lockfile entry only has to be
+        installed.
+      - The file reads are in `readNodeModules()` (`exec.ts`). It reads files only and runs no commands.
+      - Both reports use it, with the same detail text (`nodeModulesLine()`).
+      - `npm run health`: a new `node_modules` row right after Working tree (23 checks). Missing or incomplete is a
+        WARN: "node_modules missing or incomplete: run npm ci (…)". The `npm outdated` check then doesn't run, and its
+        line says its result "can't be trusted until npm ci" instead of listing unchecked packages.
+      - `npm run deps:report`: the precondition is now a FAIL for an incomplete `node_modules` too, not only a missing
+        one.
+      - Decided (user, 2026-12-02): "complete" = installed **and** at the lockfile's version; health skips
+        `npm outdated` rather than running it with a caveat; deps-report FAILs on incomplete.
+    - **2. New advice on the "npm couldn't check" WARN** (`outdatedRecheckTodo()`): `npm ci` when `node_modules` isn't
+      complete; otherwise "Run the report again. If the same packages stay unchecked, check the registry: npm ping,
+      then npm view <name> version for one of them."
+    - **3. "Fixed in" for advisories only in `npm audit`:**
+      - `fixedFromRange()` takes the exclusive upper bound (`<7.1.0`) of the `||` alternative that holds the installed
+        vulnerable copy.
+      - If there's no such bound, the report asks `GET /advisories/<GHSA>` for `first_patched_version`, a string or
+        `{identifier}`. That goes through the existing client: GET only, `api.github.com` only, `redirect: 'manual'`,
+        and the id must be a whole GHSA id before it goes in the path.
+      - When lookups ran, a "GitHub advisories" Sources line shows them; a failed lookup is a WARN.
+      - "no fix yet" only when Dependabot says so, or when `npm audit` had no version and the advisory API says null.
+        Otherwise a missing version is "unknown".
+    - **4. Lockfile-only before an override:**
+      - `inRange()` now also reads `package-lock.json` specs (`^`, `~`, `1.x`, `*`, partial comparators).
+      - `parentRanges()` finds every lockfile entry that asks for the package (dependencies, optional, peer, and the
+        root's dev ones), resolved the way Node does. It keeps the ones that reach a vulnerable copy.
+      - A new `lockfile-only` flag: the fixed version is known and inside every parent's range, the package isn't
+        direct, and there's no override for it. **Install as** is then `npm update <pkg>`, and a line under the
+        findings names the parents' ranges.
+      - `/deps-fix` step d: a "Lockfile-only refresh" change type, checked before any override. Step e: `npm update
+        <pkg>` for that one package, then `git diff --stat package.json` (stop if it changed), `npm ci`, `--lock-diff`.
+      - Rules: a scoped exception to "never npm update" for exactly this case, after the user's yes. Overrides stay the
+        last resort, each with its own yes.
+      - No new command on either allow-list.
+    - **5. How the 2026-11-28 incident ended:**
+      - GitHub Support closed ticket #5072251 on 2026-12-01.
+      - Their security team had been investigating an account-hijacking campaign, and restricted the account as a
+        precaution.
+      - On review they found it unlikely to have been affected, and lifted the restrictions.
+      - The profile and the repo were already visible to logged-out visitors again on 2026-11-29.
+      - 2.28 has a pointer to this.
+    - **Real runs (2026-12-02):**
+      - `npm run health`: the `node_modules` line is OK ("all 23 direct dependencies installed, matching the
+        lockfile").
+      - Summary: 19 OK, 3 WARN, 1 FAIL. Working tree (this task's files) and `npm outdated` (`js-yaml` and
+        `typescript` a major behind) are the expected WARNs.
+      - Not from this change: a Daily build WARN (GitHub started the 2026-12-01 run 18h09m late), and an `npm audit`
+        FAIL. That FAIL is 3 high: GHSA-37g9-w4hg-h9qr in `ws` 8.21.0, through `wrangler` › `miniflare` (dev-only),
+        fixed in 8.23.0; `miniflare` and `wrangler` are flagged through it.
+      - `npm run deps:report` shows the `ws` finding with "Fixed in 8.23.0" from npm audit's range. It is not
+        `lockfile-only`: `miniflare` pins `ws` to exactly `8.21.0`. That's for a separate `/deps-fix` task (not in
+        scope here: no dependency changes).
+    - Tests: `npm test` 837 → 850 (`tests/site-health.test.ts` 4 new, `tests/deps-report.test.ts` 9 new). e2e
+      454 → 454 on Windows and on Linux. No spec, site, CSP or workflow change, so no `--repeat-each` run.
 
 ## Fun (after MVP)
 

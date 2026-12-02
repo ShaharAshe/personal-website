@@ -9,7 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, exec } from './exec.ts';
+import { ROOT, exec, readNodeModules } from './exec.ts';
 import {
   type PackageJson,
   commandRunner,
@@ -45,6 +45,7 @@ try {
     nodeVersion: process.version,
     engines: packageJson.engines.node,
     packageJson,
+    nodeModules: readNodeModules(packageJson),
     nvmrc: read('.nvmrc'),
     siteUrl: parseSiteUrl(read('astro.config.mjs')),
     dailyCron: parseDailyCron(read('.github/workflows/deploy.yml')),
