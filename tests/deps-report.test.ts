@@ -13,6 +13,8 @@ import {
   DEPS_ALLOWED_COMMANDS,
   behindMajor,
   findCopies,
+  fixedFromRange,
+  parentRanges,
   formatDepsReport,
   formatLockDiff,
   inRange,
@@ -28,13 +30,17 @@ import {
 import {
   ALLOWED_COMMANDS,
   CommandNotAllowedError,
+  NODE_MODULES_TODO,
   OUTDATED_COMMAND,
+  OUTDATED_REGISTRY_TODO,
   REPO,
   commandRunner,
   makeMasker,
   runHealth,
   type Exec,
   type ExecResult,
+  type LockPackages,
+  type NodeModulesState,
 } from '../scripts/health/site-health.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -76,6 +82,8 @@ const TREE: LsNode = {
     'tilde-tool': { version: '2.0.1' },
   },
 };
+
+const COMPLETE: NodeModulesState = { status: 'complete', problems: [], checked: 7 };
 
 // --- fakes ---
 
@@ -180,7 +188,8 @@ function world() {
       env: PARENT_ENV,
       token: TOKEN,
       packageJson: PACKAGE_JSON,
-      nodeModulesExists: true,
+      nodeModules: COMPLETE,
+      lockPackages: null,
       ...overrides,
     });
     const text = formatDepsReport(result, mask);
@@ -278,6 +287,175 @@ test('an alert with no fix yet: flagged no-fix, "no fix yet", no install command
   assert.match(text, /\| no fix yet \|/);
 });
 
+// Task 2.32: the 2.31 case. An advisory only npm audit had seen (Dependabot had no alert yet), in eslint's
+// cross-spawn, fixed inside eslint's own range. The report said "no fix yet" and the plan proposed an override.
+const SPAWN = 'GHSA-jjjj-kkkk-llll';
+const SPAWN_ADVISORY = `https://api.github.com/advisories/${SPAWN}`;
+const spawnTree = (): LsNode => ({
+  ...TREE,
+  dependencies: {
+    ...TREE.dependencies,
+    eslint: { version: '10.15.0', dependencies: { 'cross-spawn': { version: '7.0.6' } } },
+  },
+});
+const spawnAudit = (range: string, fixAvailable: unknown = true) =>
+  auditWith(
+    {
+      'cross-spawn': {
+        name: 'cross-spawn',
+        severity: 'critical',
+        isDirect: false,
+        via: [
+          {
+            name: 'cross-spawn',
+            title: 'command injection on Windows',
+            url: `https://github.com/advisories/${SPAWN}`,
+            severity: 'critical',
+            range,
+          },
+        ],
+        effects: [],
+        range: '7.0.0 - 7.0.6',
+        fixAvailable,
+      },
+    },
+    { critical: 1 },
+  );
+const spawnLock = (extra: LockPackages = {}): LockPackages => ({
+  '': { dependencies: { astro: '^7.4.7' }, devDependencies: { eslint: '^10.15.0' } },
+  'node_modules/eslint': { version: '10.15.0', dependencies: { 'cross-spawn': '^7.0.6' } },
+  'node_modules/cross-spawn': { version: '7.0.6' },
+  ...extra,
+});
+function spawnWorld(range: string, fixAvailable?: unknown) {
+  const w = world();
+  w.commands.set('npm audit --json', spawnAudit(range, fixAvailable));
+  w.commands.set('npm ls --all --json', ok(JSON.stringify(spawnTree())));
+  return w;
+}
+
+test('only in npm audit: "Fixed in" comes from its range, with no advisory lookup (fixAvailable true)', async () => {
+  const w = spawnWorld('>=7.0.0 <7.1.0');
+  const { result, text, line } = await w.report();
+  const [finding] = result.findings;
+  assert.ok(finding);
+  assert.deepEqual(finding.sources, ['npm audit']);
+  assert.equal(finding.fixedIn, '7.1.0');
+  assert.ok(!finding.flags.includes('no-fix'));
+  assert.match(text, /\| >=7\.0\.0 <7\.1\.0 \| 7\.1\.0 \|/);
+  assert.doesNotMatch(text, /no fix yet/);
+  assert.ok(!w.requests.some((request) => request.url.includes('/advisories/')));
+  assert.ok(![...result.sources].some((source) => source.name === 'GitHub advisories'));
+  assert.equal(line('npm audit').status, 'OK');
+});
+
+test('only in npm audit, no version in its range: the advisory API gives it (a string or an object)', async () => {
+  for (const patched of ['7.1.0', { identifier: '7.1.0' }]) {
+    const w = spawnWorld('<=7.0.6', false);
+    w.routes.set(SPAWN_ADVISORY, () =>
+      json({
+        ghsa_id: SPAWN,
+        vulnerabilities: [
+          {
+            package: { ecosystem: 'npm', name: 'cross-spawn' },
+            vulnerable_version_range: '>= 7.0.0, < 7.1.0',
+            first_patched_version: patched,
+          },
+        ],
+      }),
+    );
+    const { result, text, line } = await w.report();
+    assert.equal(result.findings[0]?.fixedIn, '7.1.0');
+    assert.deepEqual(result.findings[0]?.flags, []);
+    assert.match(text, /\| 7\.1\.0 \|/);
+    assert.deepEqual(
+      [line('GitHub advisories').status, line('GitHub advisories').detail],
+      ['OK', "1 looked up (no version in npm audit's range)"],
+    );
+    const lookups = w.requests.filter((request) => request.url.includes('/advisories/'));
+    assert.deepEqual(
+      lookups.map((request) => [request.method, request.url, request.redirect, request.auth]),
+      [['GET', SPAWN_ADVISORY, 'manual', `Bearer ${TOKEN}`]],
+    );
+  }
+});
+
+test('"no fix yet" only when npm audit and the advisory API both have no version; a failed lookup is "unknown"', async () => {
+  const none = spawnWorld('<=7.0.6', false);
+  none.routes.set(SPAWN_ADVISORY, () =>
+    json({
+      vulnerabilities: [{ package: { ecosystem: 'npm', name: 'cross-spawn' }, first_patched_version: null }],
+    }),
+  );
+  const noFix = await none.report();
+  assert.deepEqual(noFix.result.findings[0]?.flags, ['no-fix']);
+  assert.match(noFix.text, /\| no fix yet \|/);
+
+  // The lookup fails (404): nobody said there's no fix, so it's "unknown", and the source line is a WARN.
+  const failed = spawnWorld('<=7.0.6', false);
+  const unknown = await failed.report();
+  assert.equal(unknown.result.findings[0]?.fixedIn, null);
+  assert.deepEqual(unknown.result.findings[0]?.flags, []);
+  assert.match(unknown.text, /\| unknown \|/);
+  assert.doesNotMatch(unknown.text, /no fix yet/);
+  assert.equal(unknown.line('GitHub advisories').status, 'WARN');
+  assert.match(unknown.line('GitHub advisories').detail, /1 failed: GET \/advisories\/GHSA-jjjj-kkkk-llll: HTTP 404/);
+
+  // No token: no request at all, and still not "no fix yet".
+  const tokenless = spawnWorld('<=7.0.6', false);
+  const noToken = await tokenless.report({ token: null, tokenProblem: 'gh is not available' });
+  assert.equal(tokenless.requests.length, 0);
+  assert.doesNotMatch(noToken.text, /no fix yet/);
+});
+
+test("lockfile-only: the fix is inside every parent's range, so npm update <pkg> is the command", async () => {
+  const w = spawnWorld('>=7.0.0 <7.1.0');
+  const { result, text } = await w.report({ lockPackages: spawnLock() });
+  const [finding] = result.findings;
+  assert.ok(finding);
+  assert.deepEqual(finding.flags, ['lockfile-only']);
+  assert.deepEqual(finding.parents, [{ parent: 'eslint', range: '^7.0.6' }]);
+  assert.equal(finding.installAs, 'npm update cross-spawn');
+  assert.match(text, /\| lockfile-only \| `npm update cross-spawn` \|/);
+  assert.match(text, /Lockfile-only \(#1\): cross-spawn 7\.1\.0 is inside every parent's range \(eslint \^7\.0\.6\)/);
+});
+
+test("not lockfile-only: outside one parent's range, a direct dependency, or an override already there", async () => {
+  // A second parent pins ~7.0.3: 7.1.0 is outside it, so the lockfile alone can't fix it.
+  const tight = spawnWorld('>=7.0.0 <7.1.0');
+  const pinned = await tight.report({
+    lockPackages: spawnLock({
+      'node_modules/old-tool': { version: '1.0.0', dependencies: { 'cross-spawn': '~7.0.3' } },
+    }),
+  });
+  assert.deepEqual(pinned.result.findings[0]?.flags, []);
+  assert.deepEqual(pinned.result.findings[0]?.parents, [
+    { parent: 'eslint', range: '^7.0.6' },
+    { parent: 'old-tool', range: '~7.0.3' },
+  ]);
+  assert.notEqual(pinned.result.findings[0]?.installAs, 'npm update cross-spawn');
+  assert.doesNotMatch(pinned.text, /Lockfile-only/);
+
+  // A direct dependency gets its install command, never npm update.
+  const direct = world();
+  direct.routes.set(DEPENDABOT, () => json([alert('GHSA-pppp-pppp-pppp', 'pinned-tool', 'low', '< 1.2.4', '1.2.4')]));
+  const lock: LockPackages = {
+    '': { devDependencies: { 'pinned-tool': '1.2.3' } },
+    'node_modules/pinned-tool': { version: '1.2.3' },
+  };
+  const [directFinding] = (await direct.report({ lockPackages: lock })).result.findings;
+  assert.deepEqual(directFinding?.flags, ['direct']);
+  assert.equal(directFinding?.installAs, 'npm install --save-exact pinned-tool@1.2.4');
+
+  // An override for it already exists: that's the user's earlier decision, so no flag.
+  const overridden = spawnWorld('>=7.0.0 <7.1.0');
+  const withOverride = await overridden.report({
+    lockPackages: spawnLock(),
+    packageJson: { ...PACKAGE_JSON, overrides: { eslint: { 'cross-spawn': '^7.1.0' } } },
+  });
+  assert.deepEqual(withOverride.result.findings[0]?.flags, []);
+});
+
 test('scope hints: a package only under devDependencies is dev-only; under a dependency it is prod-dep', async () => {
   const w = world();
   w.routes.set(DEPENDABOT, () =>
@@ -373,7 +551,7 @@ test('preconditions: main, a dirty tree and missing node_modules are FAILs with 
   const w = world();
   w.commands.set('git rev-parse --abbrev-ref HEAD', ok('main\n'));
   w.commands.set('git status --porcelain', ok(' M package.json\n?? x.ts\n'));
-  const { line, text } = await w.report({ nodeModulesExists: false });
+  const { line, text } = await w.report({ nodeModules: { status: 'missing', problems: [], checked: 7 } });
   assert.deepEqual([line('Branch').status, line('Branch').detail], ['FAIL', 'on main, not a task/* branch']);
   assert.deepEqual(
     [line('Working tree').status, line('Working tree').detail],
@@ -386,6 +564,30 @@ test('preconditions: main, a dirty tree and missing node_modules are FAILs with 
   const fix = world();
   fix.commands.set('git rev-parse --abbrev-ref HEAD', ok('fix/something\n'));
   assert.equal((await fix.report()).line('Branch').status, 'FAIL');
+});
+
+// Task 2.32: the same shared rule as npm run health's node_modules line, a FAIL here.
+test('preconditions: an incomplete node_modules is a FAIL too, and the outdated advice says npm ci first', async () => {
+  const w = world();
+  w.commands.set(OUTDATED, outdated(SKIPPED.stdout, SKIPPED.stderr));
+  const incomplete: NodeModulesState = {
+    status: 'incomplete',
+    problems: ['eslint 10.14.0, lockfile 10.15.0'],
+    checked: 7,
+  };
+  const { line } = await w.report({ nodeModules: incomplete });
+  assert.deepEqual(line('node_modules'), {
+    name: 'node_modules',
+    status: 'FAIL',
+    detail: 'node_modules missing or incomplete: run npm ci (eslint 10.14.0, lockfile 10.15.0)',
+    todo: NODE_MODULES_TODO,
+  });
+  assert.equal(line('npm outdated').todo, NODE_MODULES_TODO);
+  const complete = (await world().report()).line('node_modules');
+  assert.deepEqual(
+    [complete.status, complete.detail],
+    ['OK', 'all 7 direct dependencies installed, matching the lockfile'],
+  );
 });
 
 test('npm missing: audit, outdated and the tree are WARNs; Dependabot findings still show, "not installed"', async () => {
@@ -441,7 +643,7 @@ test('npm outdated: packages npm skipped (failed fetch) make the line a WARN tha
     line('npm outdated').detail,
     "1 outdated, 0 behind a major; npm couldn't check 2: eslint (HTTP 403), wrangler (HTTP 403)",
   );
-  assert.match(line('npm outdated').todo ?? '', /Run it again/);
+  assert.equal(line('npm outdated').todo, OUTDATED_REGISTRY_TODO);
   assert.deepEqual(
     result.outdated.map((entry) => entry.name),
     ['astro'],
@@ -481,6 +683,7 @@ test('npm outdated: health and deps:report read the same output the same way (on
       siteUrl: 'https://site.example/',
       dailyCron: { hour: 3, minute: 17 },
       packageJson: PACKAGE_JSON,
+      nodeModules: COMPLETE,
     })
   ).find((result) => result.name === 'npm outdated');
   assert.equal(health?.status, deps.status);
@@ -544,7 +747,63 @@ test('inRange reads GitHub and npm audit ranges', () => {
   assert.equal(inRange('1.5.0', '<1.2.3 || >=1.4.0 <1.6.0'), true);
   assert.equal(inRange('1.3.0', '<1.2.3 || >=1.4.0 <1.6.0'), false);
   assert.equal(inRange('1.0.0', '= 1.0.0'), true);
-  assert.equal(inRange('1.0.0', '^1.0.0'), null);
+  assert.equal(inRange('1.0.0', 'latest'), null);
+});
+
+test('inRange also reads package-lock.json specs: caret, tilde, x-ranges, partial comparators', () => {
+  assert.equal(inRange('7.1.2', '^7.0.6'), true);
+  assert.equal(inRange('7.0.5', '^7.0.6'), false);
+  assert.equal(inRange('8.0.0', '^7.0.6'), false);
+  assert.equal(inRange('0.2.9', '^0.2.3'), true);
+  assert.equal(inRange('0.3.0', '^0.2.3'), false);
+  assert.equal(inRange('0.0.4', '^0.0.3'), false);
+  assert.equal(inRange('7.0.9', '~7.0.3'), true);
+  assert.equal(inRange('7.1.0', '~7.0.3'), false);
+  assert.equal(inRange('1.9.0', '1.x'), true);
+  assert.equal(inRange('2.0.0', '1'), false);
+  assert.equal(inRange('1.2.0', '>=1.2'), true);
+  assert.equal(inRange('1.3.0', '<=1.2'), false);
+  assert.equal(inRange('5.0.0', '*'), true);
+  assert.equal(inRange('5.0.0', ''), true);
+  assert.equal(inRange('2.5.0', '^1.0.0 || ^2.0.0'), true);
+});
+
+test('fixedFromRange: the exclusive upper bound of the alternative holding the vulnerable copy; else null', () => {
+  assert.equal(fixedFromRange('>=7.0.0 <7.1.0', ['7.0.6']), '7.1.0');
+  assert.equal(fixedFromRange('>= 7.0.0, < 7.1.0', ['7.0.6']), '7.1.0');
+  assert.equal(fixedFromRange('<1.2.3 || >=1.4.0 <1.6.0', ['1.5.0']), '1.6.0');
+  assert.equal(fixedFromRange('<1.2.3 || >=1.4.0 <1.6.0', ['1.0.0']), '1.2.3');
+  assert.equal(fixedFromRange('<1.2.3 || >=1.4.0 <1.6.0', ['1.0.0', '1.5.0']), '1.6.0');
+  assert.equal(fixedFromRange('<7.1', []), '7.1.0');
+  assert.equal(fixedFromRange('<=7.0.6', ['7.0.6']), null);
+  assert.equal(fixedFromRange('7.0.0 - 7.0.6', ['7.0.6']), null);
+  assert.equal(fixedFromRange('>=7.0.0', ['7.0.6']), null);
+  assert.equal(fixedFromRange(null, ['7.0.6']), null);
+});
+
+test('parentRanges: every package asking for it, resolved the way Node does, only for vulnerable copies', () => {
+  const lock: LockPackages = {
+    '': { devDependencies: { a: '^1.0.0', x: '^2.0.0' } },
+    'node_modules/a': { version: '1.0.0', dependencies: { x: '^1.0.0' } },
+    'node_modules/a/node_modules/x': { version: '1.0.0' },
+    'node_modules/b': { version: '1.0.0', dependencies: { x: '^2.0.0' } },
+    'node_modules/b/node_modules/c': { version: '1.0.0', peerDependencies: { x: '^2.1.0' } },
+    'node_modules/x': { version: '2.0.0' },
+  };
+  const vulnerable2 = (version: string) => version.startsWith('2.');
+  assert.deepEqual(parentRanges(lock, 'x', vulnerable2), [
+    { parent: '(root)', range: '^2.0.0' },
+    { parent: 'b', range: '^2.0.0' },
+    { parent: 'c', range: '^2.1.0' },
+  ]);
+  assert.deepEqual(
+    parentRanges(lock, 'x', (version) => version.startsWith('1.')),
+    [{ parent: 'a', range: '^1.0.0' }],
+  );
+  assert.deepEqual(
+    parentRanges(lock, 'nothing', () => true),
+    [],
+  );
 });
 
 test('findCopies: every chain to every copy, cycles skipped', () => {
@@ -685,4 +944,11 @@ test('the /deps-fix skill is user-invoked only and pre-approves only the read-on
   for (const rule of ['npm ci', '--save-exact', 'AskUserQuestion', 'npm run test:e2e:linux', 'npm run health']) {
     assert.ok(skill.includes(rule), rule);
   }
+  // Task 2.32: the lockfile-only refresh comes before an override, and npm update has exactly one scoped exception.
+  assert.ok(skill.indexOf('**Lockfile-only refresh**') < skill.indexOf('**Override**'));
+  assert.match(
+    skill,
+    /Never run `npm audit fix` or `npm update`.*\*\*One scoped exception:\*\*\s+`npm update <pkg>` for a single package/s,
+  );
+  assert.match(skill, /git diff --stat package\.json/);
 });

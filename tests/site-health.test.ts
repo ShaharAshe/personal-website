@@ -39,7 +39,14 @@ import {
   type Exec,
   type ExecResult,
   type HealthOptions,
+  type NodeModulesState,
   type PackageJson,
+  NODE_MODULES_TODO,
+  OUTDATED_REGISTRY_TODO,
+  OUTDATED_SKIPPED,
+  nodeModulesLine,
+  nodeModulesState,
+  outdatedRecheckTodo,
 } from '../scripts/health/site-health.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -172,6 +179,8 @@ const PACKAGE_JSON: PackageJson = {
   dependencies: { astro: '^7.4.7' },
   devDependencies: { eslint: '^10.15.0', '@types/react': '^19.3.0' },
 };
+const COMPLETE: NodeModulesState = { status: 'complete', problems: [], checked: 3 };
+const MISSING: NodeModulesState = { status: 'missing', problems: [], checked: 3 };
 /** npm's --loglevel=http lines, one per packument fetch, as npm 10 prints them. */
 const fetchLog = (fetches: [string, number][]) =>
   fetches
@@ -268,6 +277,7 @@ function world() {
       siteUrl: SITE,
       dailyCron: { hour: 3, minute: 17 },
       packageJson: PACKAGE_JSON,
+      nodeModules: COMPLETE,
       ...overrides,
     });
     const report = formatReport(results, makeMasker({ tokens: [TOKEN], phones: [PHONE] }));
@@ -294,15 +304,15 @@ const failed = (overrides: Record<string, unknown> = {}) => run({ conclusion: 'f
 
 // --- the whole report ---
 
-test('everything healthy: 22 checks, all OK, and "Nothing to do."', async () => {
+test('everything healthy: 23 checks, all OK, and "Nothing to do."', async () => {
   const { results, report } = await world().check();
-  assert.equal(results.length, 22);
+  assert.equal(results.length, 23);
   assert.deepEqual(
     results.filter((result) => result.status !== 'OK').map((result) => `${result.name}: ${result.detail}`),
     [],
   );
   assert.match(report, /^\| Status \| Check \| Detail \|$/m);
-  assert.match(report, /Summary: 22 OK, 0 WARN, 0 FAIL/);
+  assert.match(report, /Summary: 23 OK, 0 WARN, 0 FAIL/);
   assert.match(report, /Nothing to do\./);
 });
 
@@ -330,6 +340,91 @@ test('working tree: clean is OK, changes are a WARN with the count', async () =>
   const dirty = await one('Working tree', (w) => w.commands.set('git status --porcelain', ok(' M a.ts\n?? b.ts\n')));
   assert.equal(dirty.status, 'WARN');
   assert.match(dirty.detail, /2 changed or untracked files/);
+});
+
+// Task 2.32: on 2026-11-30 node_modules had been deleted, and npm outdated returned 6 of 16.
+test('nodeModulesState: missing, incomplete (not installed, or not the lockfile version) and complete', () => {
+  const lock = {
+    '': {},
+    'node_modules/astro': { version: '7.4.7' },
+    'node_modules/eslint': { version: '10.15.0' },
+  };
+  const installed = (versions: Record<string, string>) => (name: string) => versions[name] ?? null;
+  const all = { astro: '7.4.7', eslint: '10.15.0', '@types/react': '19.3.0' };
+
+  assert.deepEqual(nodeModulesState(PACKAGE_JSON, lock, false, installed(all)), MISSING);
+  assert.deepEqual(nodeModulesState(PACKAGE_JSON, lock, true, installed(all)), COMPLETE);
+  // @types/react has no lockfile entry here: being installed is enough.
+  const incomplete = nodeModulesState(
+    PACKAGE_JSON,
+    lock,
+    true,
+    installed({ astro: '7.4.6', '@types/react': '19.3.0' }),
+  );
+  assert.equal(incomplete.status, 'incomplete');
+  assert.deepEqual(incomplete.problems, ['astro 7.4.6, lockfile 7.4.7', 'eslint not installed']);
+  // No lockfile at all: presence only.
+  assert.equal(nodeModulesState(PACKAGE_JSON, null, true, installed({ ...all, astro: '1.0.0' })).status, 'complete');
+
+  assert.deepEqual(nodeModulesLine(COMPLETE), {
+    ok: true,
+    detail: 'all 3 direct dependencies installed, matching the lockfile',
+  });
+  assert.deepEqual(nodeModulesLine(MISSING), {
+    ok: false,
+    detail: 'node_modules missing or incomplete: run npm ci (no node_modules folder)',
+  });
+  const many: NodeModulesState = {
+    status: 'incomplete',
+    problems: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((name) => `${name} not installed`),
+    checked: 7,
+  };
+  assert.match(nodeModulesLine(many).detail, /\(a not installed, .*e not installed, \+2 more\)$/);
+});
+
+test('node_modules: right after the working tree; missing or incomplete is a WARN saying to run npm ci', async () => {
+  const healthy = await world().check();
+  const names = healthy.results.map((result) => result.name);
+  assert.equal(names.indexOf('node_modules'), names.indexOf('Working tree') + 1);
+  assert.equal(healthy.get('node_modules').status, 'OK');
+
+  const incomplete: NodeModulesState = { status: 'incomplete', problems: ['eslint not installed'], checked: 3 };
+  const { get, report } = await world().check({ nodeModules: incomplete });
+  assert.deepEqual(get('node_modules'), {
+    name: 'node_modules',
+    status: 'WARN',
+    detail: 'node_modules missing or incomplete: run npm ci (eslint not installed)',
+    todo: NODE_MODULES_TODO,
+  });
+  assert.match(report, /- WARN node_modules: Run npm ci \(never npm i\), then run the report again\./);
+});
+
+test("npm outdated is not run without a complete node_modules: its result can't be trusted until npm ci", async () => {
+  for (const nodeModules of [MISSING, { status: 'incomplete', problems: ['astro not installed'], checked: 3 }]) {
+    const w = world();
+    // What npm printed on 2026-11-30: a short list, with packages it never fetched.
+    w.commands.set(OUTDATED, outdated({}, fetchLog([['astro', 200]])));
+    const outdatedLine = (await w.check({ nodeModules: nodeModules as NodeModulesState })).get('npm outdated');
+    assert.deepEqual(outdatedLine, {
+      name: 'npm outdated',
+      status: 'WARN',
+      detail: OUTDATED_SKIPPED,
+      todo: NODE_MODULES_TODO,
+    });
+    assert.match(outdatedLine.detail, /can't be trusted until npm ci/);
+    assert.doesNotMatch(outdatedLine.detail, /couldn't check|no registry response/);
+    assert.ok(!w.execCalls.some((call) => call.command === 'npm' && call.args[0] === 'outdated'));
+  }
+});
+
+test('the "npm couldn\'t check" advice: npm ci first when node_modules is not complete, else rerun then registry', () => {
+  assert.equal(outdatedRecheckTodo(MISSING), NODE_MODULES_TODO);
+  assert.equal(
+    outdatedRecheckTodo({ status: 'incomplete', problems: ['x not installed'], checked: 1 }),
+    NODE_MODULES_TODO,
+  );
+  assert.equal(outdatedRecheckTodo(COMPLETE), OUTDATED_REGISTRY_TODO);
+  assert.ok(OUTDATED_REGISTRY_TODO.indexOf('Run the report again') < OUTDATED_REGISTRY_TODO.indexOf('registry'));
 });
 
 test('main vs origin: equal is OK; behind, a stale origin/main ref, or ls-remote failing are WARNs', async () => {
@@ -478,7 +573,9 @@ test('npm outdated: a package npm skipped (failed fetch) is a WARN naming it, no
     skipped.detail,
     "1 outdated, all within their major version; npm couldn't check 2: @types/react (HTTP 403), eslint (HTTP 403)",
   );
-  assert.match(skipped.todo ?? '', /Run it again/);
+  // node_modules is complete here, so the advice is a rerun, then the registry (Task 2.32), never "npm view" alone.
+  assert.equal(skipped.todo, OUTDATED_REGISTRY_TODO);
+  assert.match(skipped.todo ?? '', /^Run the report again\. .*check the registry: npm ping/);
   assert.doesNotMatch(skipped.todo ?? '', /deps-fix/);
 
   const missing = await one('npm outdated', (w) => w.commands.set(OUTDATED, outdated({}, fetchLog([['astro', 200]]))));
@@ -567,7 +664,7 @@ test('npm missing: a WARN with the reason, and the other checks still run', asyn
   const { get, results } = await w.check();
   assert.equal(get('npm audit').status, 'WARN');
   assert.match(get('npm audit').detail, /spawn npm ENOENT/);
-  assert.equal(results.filter((result) => result.status === 'OK').length, 21);
+  assert.equal(results.filter((result) => result.status === 'OK').length, 22);
 });
 
 // --- d. GitHub security ---

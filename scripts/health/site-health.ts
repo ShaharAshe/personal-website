@@ -456,6 +456,7 @@ interface Context {
   siteUrl: string;
   dailyCron: DailyCron;
   packageJson: PackageJson;
+  nodeModules: NodeModulesState;
 }
 
 const API_REPO = `repos/${REPO}`;
@@ -739,9 +740,81 @@ export async function readOutdated(run: RunCommand, pkg: PackageJson): Promise<O
   return { entries: outdatedEntries(record as Record<string, OutdatedInfo>, pkg), unchecked, verified };
 }
 
+// --- node_modules (shared with deps-report.ts, Task 2.32) ---
+
+/**
+ * Whether node_modules can be trusted. On 2026-11-30 a deleted node_modules made npm outdated fetch only some
+ * packuments and return a short list ("6 outdated" instead of 16), so both reports check this first.
+ */
+export interface NodeModulesState {
+  status: 'complete' | 'missing' | 'incomplete';
+  /** Direct dependencies that aren't installed, or don't match the lockfile ("astro 7.4.6, lockfile 7.4.7"). */
+  problems: string[];
+  /** How many direct dependencies were checked. */
+  checked: number;
+}
+
+/** package-lock.json's `packages` (lockfile v2/v3): location → version and dependency ranges ("" is the root). */
+export type LockPackages = Record<
+  string,
+  {
+    version?: string;
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+  }
+>;
+
+export const NODE_MODULES_TODO = 'Run npm ci (never npm i), then run the report again.';
+
+/**
+ * Every direct dependency in package.json must be installed (installedVersion() gives its node_modules/<name>/
+ * package.json version, or null) at the version the lockfile records for node_modules/<name>. A dependency the lockfile
+ * has no entry for only has to be installed.
+ */
+export function nodeModulesState(
+  pkg: PackageJson,
+  lockPackages: LockPackages | null,
+  nodeModulesExists: boolean,
+  installedVersion: (name: string) => string | null,
+): NodeModulesState {
+  const direct = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})].sort();
+  if (!nodeModulesExists) return { status: 'missing', problems: [], checked: direct.length };
+  const problems = direct.flatMap((name) => {
+    const installed = installedVersion(name);
+    if (installed === null) return [`${name} not installed`];
+    const locked = lockPackages?.[`node_modules/${name}`]?.version;
+    return locked !== undefined && locked !== installed ? [`${name} ${installed}, lockfile ${locked}`] : [];
+  });
+  return { status: problems.length ? 'incomplete' : 'complete', problems, checked: direct.length };
+}
+
+/** The node_modules line both reports print: OK when complete; the caller picks WARN (health) or FAIL (deps-report). */
+export function nodeModulesLine(state: NodeModulesState): { ok: boolean; detail: string } {
+  if (state.status === 'complete') {
+    return { ok: true, detail: `all ${state.checked} direct dependencies installed, matching the lockfile` };
+  }
+  const listed = state.problems.slice(0, 5).join(', ');
+  const more = state.problems.length > 5 ? `, +${state.problems.length - 5} more` : '';
+  const why = state.status === 'missing' ? 'no node_modules folder' : listed + more;
+  return { ok: false, detail: `node_modules missing or incomplete: run npm ci (${why})` };
+}
+
 export const OUTDATED_UNVERIFIED = "couldn't read npm's http log lines; the outdated check can't be verified";
-export const OUTDATED_RECHECK_TODO =
-  'Run it again. If the same packages stay unchecked, npm can\'t get them from the registry: try "npm view <name> version".';
+export const OUTDATED_SKIPPED =
+  "not run: node_modules missing or incomplete, so npm outdated can't be trusted until npm ci";
+export const OUTDATED_REGISTRY_TODO =
+  'Run the report again. If the same packages stay unchecked, check the registry: npm ping, then npm view <name> ' +
+  'version for one of them.';
+
+/**
+ * What to do about an npm outdated read that can't be trusted: npm ci first when node_modules isn't complete (the
+ * 2026-11-30 cause), and only otherwise a rerun and then the registry.
+ */
+export function outdatedRecheckTodo(state: NodeModulesState): string {
+  return state.status === 'complete' ? OUTDATED_REGISTRY_TODO : NODE_MODULES_TODO;
+}
 
 /** Why an npm outdated read can't be trusted as complete, or null when it can. */
 export function outdatedProblem(read: OutdatedRead): string | null {
@@ -755,7 +828,14 @@ export function outdatedProblem(read: OutdatedRead): string | null {
   return `npm couldn't check ${read.unchecked.length}: ${listed}${more}`;
 }
 
-async function checkOutdated({ run, packageJson }: Context): Promise<Outcome> {
+async function checkNodeModules({ nodeModules }: Context): Promise<Outcome> {
+  const { ok, detail } = nodeModulesLine(nodeModules);
+  return ok ? { status: 'OK', detail } : { status: 'WARN', detail, todo: NODE_MODULES_TODO };
+}
+
+async function checkOutdated({ run, packageJson, nodeModules }: Context): Promise<Outcome> {
+  // Without a complete node_modules, npm outdated returns a partial list (2026-11-30), so it isn't run at all.
+  if (nodeModules.status !== 'complete') return { status: 'WARN', detail: OUTDATED_SKIPPED, todo: NODE_MODULES_TODO };
   const read = await readOutdated(run, packageJson);
   const problem = outdatedProblem(read);
   const majors = read.entries.filter(behindMajor);
@@ -774,7 +854,7 @@ async function checkOutdated({ run, packageJson }: Context): Promise<Outcome> {
   if (majors.length === 0 && problem === null) return { status: 'OK', detail };
   const todo = [
     ...(majors.length ? [`${DEPS_FIX_TODO} Majors need their own yes there.`] : []),
-    ...(problem ? [OUTDATED_RECHECK_TODO] : []),
+    ...(problem ? [outdatedRecheckTodo(nodeModules)] : []),
   ].join(' ');
   return { status: 'WARN', detail: problem ? `${detail}; ${problem}` : detail, todo };
 }
@@ -1171,6 +1251,8 @@ export interface HealthOptions {
   dailyCron: DailyCron;
   /** package.json: npm outdated's result is checked against its direct dependencies. */
   packageJson: PackageJson;
+  /** nodeModulesState() of the working copy: npm outdated runs only when it's complete. */
+  nodeModules: NodeModulesState;
   timeoutMs?: number;
 }
 
@@ -1187,10 +1269,12 @@ export async function runHealth(options: HealthOptions): Promise<CheckResult[]> 
     siteUrl: options.siteUrl,
     dailyCron: options.dailyCron,
     packageJson: options.packageJson,
+    nodeModules: options.nodeModules,
   };
   const checks: [string, (context: Context) => Promise<Outcome>][] = [
     ['Branch', checkBranch],
     ['Working tree', checkWorkingTree],
+    ['node_modules', checkNodeModules],
     ['main vs origin/main', checkMainVsOrigin],
     ['Node version', checkNode],
     ['npm audit', checkAudit],

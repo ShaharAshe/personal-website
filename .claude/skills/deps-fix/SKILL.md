@@ -26,7 +26,9 @@ The data comes from `npm run deps:report` (`scripts/health/deps-report.ts`, read
    - **Branch** FAIL (not a `task/*` branch, e.g. `main`): stop, say why, and suggest
      `git switch -c task/<milestone>-<n>-<slug>`. Don't create the branch yourself.
    - **Working tree** FAIL: stop and say why (the update must be the only change on the branch).
-   - **node_modules** FAIL: run `npm ci` (never `npm i`: it can change the lockfile), then run the report again.
+   - **node_modules** FAIL (missing, or a direct dependency not installed or not at the lockfile's version): run
+     `npm ci` (never `npm i`: it can change the lockfile), then run the report again. Without it, `npm outdated` and
+     the tree can't be trusted (Task 2.32: a deleted `node_modules` gave "6 outdated" instead of 16).
 3. If the run failed before printing the tables, show its error and stop.
 
 ### b. Gather
@@ -35,7 +37,11 @@ Show the **Sources** table and the summary as printed: open Dependabot alerts, o
 only), `npm audit`, `npm outdated`, the dependency tree. A WARN line (a 403, no token, npm missing) doesn't stop the
 rest: say which data is missing. An `npm outdated` line that says "npm couldn't check" or "can't be verified" means
 the outdated list may be short (npm skips a package whose registry fetch failed): say so, and don't treat a missing
-package as up to date. Secret-scanning alerts are not something this skill fixes: point to Security → Secret
+package as up to date. Its "What to do" line says what's next: `npm ci` first if `node_modules` isn't complete, and only
+otherwise a rerun and then a registry check. A **GitHub advisories** line appears when an advisory is only in
+`npm audit` with no version in its range: the report asked GitHub's advisory API for the fixed version. "Fixed in:
+unknown" means nobody said there's no fix (for example, that lookup failed); only "no fix yet" means no fix was
+released. Secret-scanning alerts are not something this skill fixes: point to Security → Secret
 scanning and say the secret is rotated first.
 
 ### c. Analyze
@@ -66,9 +72,18 @@ Also list **Behind a major** (`npm outdated`) as its own section.
    Change is one of:
    - **Direct bump** to the first patched release (`pkg@x.y.z`), raising the `package.json` floor to it so a fresh
      resolve can't fall back to a vulnerable version.
+   - **Lockfile-only refresh** (`npm update <pkg>`, that one package): for a transitive package whose fixed version is
+     already inside **every** parent's range, so only `package-lock.json` changes. The report flags it
+     `lockfile-only`, lists the parents' ranges under the table, and gives `npm update <pkg>` as **Install as**.
+     Task 2.31 is the example: `cross-spawn` 7.1.2 was inside eslint's `^7.0.6`.
    - **Parent bump**: an in-major bump of the direct dependency that pulls the fixed version in (npm audit's "via").
-   - **Override** (`overrides` in `package.json`): only when no in-major bump of a direct dependency brings the fix.
+   - **Override** (`overrides` in `package.json`): the last resort. Only when no lockfile-only refresh and no in-major
+     bump of a direct dependency brings the fix.
    - **No change**, with the reason (no fix released yet, not reachable and the fix needs a major, …).
+
+   Before proposing an override, check whether the fixed version is inside every parent's range: the
+   `lockfile-only` flag, or, if the report couldn't tell (no flag and no "Fixed in"), each parent's range in
+   `package-lock.json`. If it is, propose the lockfile-only refresh instead.
 2. List **major bumps** in their own table, and **overrides** in their own table.
 3. Ask with AskUserQuestion (question tabs): one tab for the in-major changes, then one tab per major bump and one per
    override. Each major and each override needs its own explicit yes. Don't apply anything until the user answers.
@@ -79,9 +94,12 @@ Also list **Behind a major** (`npm outdated`) as its own section.
    uses: an exact pin stays exact (`npm install --save-exact pkg@x.y.z`), a caret stays a caret
    (`npm install pkg@x.y.z`). If it says `ask` (a tilde or another range), ask the user how to write it. Never change
    a pinned version to a range, or a range to a pin, without asking.
-2. An approved override: add it to `overrides` in `package.json` with the Edit tool, then `npm install`.
-3. Then `npm ci`, to confirm the lockfile installs cleanly.
-4. Run `npm run deps:report -- --lock-diff` (HEAD's lockfile against the new one). If it says STOP (a new package, or
+2. An approved lockfile-only refresh: `npm update <pkg>` for exactly that one package, never a bare `npm update`. Then
+   check that `package.json` didn't change (`git diff --stat package.json` prints nothing). If it changed, stop, show
+   the diff and ask: it's no longer lockfile-only.
+3. An approved override: add it to `overrides` in `package.json` with the Edit tool, then `npm install`.
+4. Then `npm ci`, to confirm the lockfile installs cleanly.
+5. Run `npm run deps:report -- --lock-diff` (HEAD's lockfile against the new one). If it says STOP (a new package, or
    a second copy of one, like the duplicate `vite` in 2.26): stop. For each, show name, version, why it came in
    (`npm ls <name>`) and its size (`npm view <name>@<version> dist.unpackedSize`), and ask. Hard rule 5: no new
    dependency without asking. An approved one goes in `docs/plan.md`, "New dependencies introduced by this plan".
@@ -117,8 +135,11 @@ now, or a source change). Don't change source code to make a bump pass without a
 
 - **Never** commit, push, open or merge PRs, dismiss or reopen alerts, or change GitHub settings. Never run `git add`.
 - **Never add a new dependency.** Only update or override packages that are already in the tree. A new package that
-  an approved update brings in is a question for the user (step e.4).
-- Never run `npm audit fix` or `npm update`: they change more than what was approved.
+  an approved update brings in is a question for the user (step e.5).
+- Never run `npm audit fix` or `npm update`: they change more than what was approved. **One scoped exception:**
+  `npm update <pkg>` for a single package whose fix is inside every parent's range (`lockfile-only`), after the user
+  approved that row, followed by the `package.json` check, `npm ci` and `--lock-diff` (step e.2, e.4, e.5).
+- Overrides stay the last resort, each with its own yes.
 - Never print a token, the `CV_PHONE` value or the email address, and don't read `.env`.
 - Never change source code, configs or tests to make an update pass without asking first.
 - If a check fails after an update, stop, show the error and propose options. Don't retry blindly.

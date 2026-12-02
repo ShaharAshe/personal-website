@@ -19,7 +19,7 @@ import {
   runDepsReport,
   runLockDiff,
 } from './deps-report.ts';
-import { ROOT, exec } from './exec.ts';
+import { ROOT, exec, readLockPackages, readNodeModules } from './exec.ts';
 import { commandRunner, makeMasker, readPhoneFromDotEnv, resolveToken } from './site-health.ts';
 
 const read = (file: string) => fs.readFileSync(path.join(ROOT, file), 'utf8');
@@ -39,14 +39,17 @@ try {
     const run = commandRunner(exec, process.env, DEPS_TIMEOUT_MS, DEPS_ALLOWED_COMMANDS);
     const { token, problem } = await resolveToken(process.env, run);
     mask = makeMasker({ tokens: [token], phones });
+    const packageJson = JSON.parse(read('package.json')) as PackageJson;
+    const lockPackages = readLockPackages();
     const report = await runDepsReport({
       fetch,
       exec,
       env: process.env,
       token,
       tokenProblem: problem,
-      packageJson: JSON.parse(read('package.json')) as PackageJson,
-      nodeModulesExists: fs.existsSync(path.join(ROOT, 'node_modules')),
+      packageJson,
+      nodeModules: readNodeModules(packageJson, lockPackages),
+      lockPackages,
     });
     console.log(formatDepsReport(report, mask));
     if (report.preconditions.some((line) => line.status === 'FAIL')) process.exitCode = 1;
