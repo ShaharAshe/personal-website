@@ -12,6 +12,11 @@ and ask before proceeding.
 milestones. Keep it updated as tasks are completed — check items off, and note any deviations — so it
 stays an accurate record of what's done and what's next.
 
+plan.md holds the top sections, every open task in full, and a one-line index entry for each finished task
+(`- [x] **2.27 Title** (archived: docs/plan-archive.md)`). The full text of finished tasks is in
+`docs/plan-archive.md`: read it only when a task refers to an archived task. From now on a finished task's entry
+in plan.md is at most ~10 lines; the details belong in the commit and the PR.
+
 ## Stack
 
 - Astro + TypeScript (strict) + Tailwind CSS
@@ -65,6 +70,8 @@ These npm scripts must exist and keep working (create them during scaffolding):
 
 ```
 docs/design-doc.md          decisions and reasoning (source of truth for "why")
+docs/plan.md                task list: open tasks in full + a one-line index of finished ones
+docs/plan-archive.md        full text of finished tasks (read only when a task refers to one)
 src/data/resume.yaml        THE resume content. Single source of truth
 src/data/projects.json      generated at build time, gitignored
 src/lib/resume.ts           typed, validated resume for components (no email; email only via getEmailParts())
