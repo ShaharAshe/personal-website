@@ -347,7 +347,8 @@ it runs the full verification and gives me the commit commands. Dependabot's own
 ## Project docs
 
 - [`docs/design-doc.md`](docs/design-doc.md): the decisions and why
-- [`docs/plan.md`](docs/plan.md): the task list, with notes on what was done and how
+- [`docs/plan.md`](docs/plan.md): the task list: open tasks in full, and a one-line index of finished ones
+- [`docs/plan-archive.md`](docs/plan-archive.md): the full notes of every finished task, on what was done and how
 - [`CLAUDE.md`](CLAUDE.md) and [`.claude/rules/`](.claude/rules/): working rules for this repo. I build it with Claude Code; these files are the rules it works under, and I review every plan and commit myself.
 
 ## Roadmap
