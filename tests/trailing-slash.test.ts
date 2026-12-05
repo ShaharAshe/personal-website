@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listSiteFiles } from '../scripts/checks/dist-files.ts';
+import { DIST } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const skip = fs.existsSync(path.join(DIST, 'index.html')) ? false : 'no build: run npm run build first';
 
 // Hrefs in the HTML that stay on this site and whose path ends in a slash. "/" is the homepage, so it's fine.

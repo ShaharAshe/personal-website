@@ -206,6 +206,7 @@ nothing. To run the same check by hand: `npm run check:staged`.
 | `npm run projects` | Fetch the tagged GitHub repos into `src/data/projects.json` |
 | `npm run og` | Render `public/og-image.png`, `public/favicon.ico`, `public/favicon.svg` (+ `favicon-dark.svg`, `favicon-light.svg`, `favicon-terminal.svg`) and `public/apple-touch-icon.png` from `resume.yaml` and the design tokens (needs a build first, for the fonts) |
 | `npm test` | Unit and integration tests (`node:test`, `tests/**/*.test.ts`) |
+| `npm run test:doodle-dist` | The built-site tests again, against `dist-doodle/` (it always has a doodle), so a doodle-day break fails on any day; run by `npm run check` |
 | `npm run test:update-golden` | Re-record the golden Word files that pin the resume design (only after an intended design change) |
 | `npm run test:e2e` | Playwright end-to-end tests against the existing builds (`wrangler dev` with the real headers: `dist/` on port 4322, `dist-doodle/` on 4323, so run `npm run doodle:build` first) |
 | `npm run test:e2e:linux` | The same e2e suite on Linux in Docker, as close to CI as practical, against the existing `dist/` and `dist-doodle/` (Docker Desktop must be running; see [Linux e2e](#linux-e2e-docker)). Extra args go to Playwright: `npm run test:e2e:linux -- tests/e2e/motion.spec.ts --repeat-each=10` |
@@ -218,7 +219,7 @@ nothing. To run the same check by hand: `npm run check:staged`.
 | `npm run screenshots:live` | The same review screenshots, taken from the deployed site |
 | `npm run health` | Read-only health report (OK / WARN / FAIL): local repo, `node_modules` (every direct dependency installed at the lockfile's version; `npm outdated` is skipped until it is), Node, npm audit/outdated, GitHub security alerts, CI runs and the daily build, the watchdog, the 60-day rule, anonymous public visibility of the profile and repo, repo settings, the live site. Uses `gh auth token` for the GitHub API. In Claude Code: `/site-health` |
 | `npm run deps:report` | Read-only dependency report behind `/deps-fix`: preconditions (a `task/*` branch, clean tree, `node_modules`), open Dependabot alerts (and a count of secret-scanning alerts), `npm audit`, packages behind a major, and per finding the chain that pulls it in, the fixed version (from Dependabot, `npm audit`'s range, or GitHub's advisory API), a dev-only / prod-dep hint and the install command that keeps `package.json`'s version style, or `npm update <pkg>` when the fix is inside every parent's range (`lockfile-only`). `-- --lock-diff` lists packages an update added or duplicated in the lockfile |
-| `npm run check` | On an existing build: `astro check` → lint → `npm test` → site checks → format check |
+| `npm run check` | On an existing build: `astro check` → lint → `npm test` → `test:doodle-dist` → site checks → format check |
 | `npm run check:site` | Site checks: no phone in `dist/` or tracked files, phone present in the published PDF, no email in `dist/` |
 | `npm run check:staged` | The pre-commit check: no `CV_PHONE` number in staged changes (fails if `CV_PHONE` isn't set) |
 | `npm run prepare` | Runs on `npm ci`/`npm install`: installs the git hooks (`core.hooksPath` → `.githooks`); does nothing in CI, or with `SKIP_GIT_HOOKS=1` (set by `test:e2e:linux`'s container, so git never runs there) |
@@ -234,6 +235,11 @@ nothing. To run the same check by hand: `npm run check:staged`.
   (using a made-up phone number), design tokens and contrast, and checks on the built HTML. Tests
   that need LibreOffice skip with a message if `soffice` isn't found, and tests that read `dist/`
   skip if there's no build.
+- **`npm run test:doodle-dist`** (part of `npm run check`): the tests that read the build through
+  `tests/helpers/dist.ts` run again against `dist-doodle/`, which always has a doodle. `dist/` has one only on a doodle
+  day, so a test that breaks on one fails on any day, not first in the daily build. Locally it skips without
+  `dist-doodle/`; in CI it fails without it. Tests about the rest of a page leave the doodle out with `withoutDoodle()`
+  (`tests/helpers/doodle.ts`).
 - **`npm run test:e2e`** (Playwright): behavior that needs a real browser, such as the theme toggle,
   saving the chosen theme, no flash on reload, keyboard navigation and focus states, reduced motion,
   layout at 375px and 1280px (in terminal view too), and the self-hosted fonts. They run against `wrangler dev`, so every page gets the real

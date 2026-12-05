@@ -9,9 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { headersRuleMatches, parseHeaders } from '../scripts/csp/csp.mts';
-
-const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
+import { DIST, DIST_NAME } from './helpers/dist.ts';
 const skip = fs.existsSync(path.join(DIST, '_headers')) ? false : 'no dist/_headers: run npm run build first';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -83,8 +81,8 @@ test(
   { skip },
   () => {
     const files = urlPaths(DIST).filter((file) => !file.startsWith('/_astro/'));
-    // The paths pages are served at, besides their files, and an unknown path (the 404 page).
-    const served = ['/', '/resume', '/no-such-page'];
+    // The paths pages are served at, besides their files, an unknown path (the 404 page), and the PDF's path.
+    const served = ['/', '/resume', '/no-such-page', '/resume.pdf'];
     for (const name of [
       '/og-image.png',
       '/favicon.ico',
@@ -93,10 +91,11 @@ test(
       '/favicon-light.svg',
       '/favicon-terminal.svg',
       '/apple-touch-icon.png',
-      '/resume.pdf',
+      // npm run build publishes the PDF into dist/ after astro build; npm run doodle:build (astro build alone) doesn't.
+      ...(DIST_NAME === 'dist' ? ['/resume.pdf'] : []),
       '/robots.txt',
     ]) {
-      assert.ok(files.includes(name), `${name} is not in dist/`);
+      assert.ok(files.includes(name), `${name} is not in ${DIST_NAME}/`);
     }
     for (const file of [...files, ...served]) assert.deepEqual(cacheControlFor(rules, file), [], file);
   },

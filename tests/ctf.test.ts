@@ -25,9 +25,9 @@ import {
   rot13,
   toBase64,
 } from '../src/lib/ctf.mts';
+import { DIST } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const PARTS = CTF_STEPS.map(({ part }) => part);
 
 test('five static steps, each with a part (steps 5 and 6 come later)', () => {

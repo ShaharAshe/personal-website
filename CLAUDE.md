@@ -40,7 +40,10 @@ These npm scripts must exist and keep working (create them during scaffolding):
   the `>_` icon for terminal view) and
   `public/apple-touch-icon.png` from `resume.yaml` and the tokens (after a build; `npm test` fails while one is stale)
 - `npm test`: unit + integration tests (`node:test`, `tests/**/*.test.ts`); LibreOffice tests skip if `soffice` isn't found
-- `npm run check`: `astro check` + lint + `npm test` + the site checks (see "Definition of done")
+- `npm run test:doodle-dist`: the tests that read the build via `tests/helpers/dist.ts` again, against `dist-doodle/`
+  (always has a doodle; Task 2.35), so a doodle-day break fails on any day. Skips locally without it, fails in CI. A
+  new test that reads `dist/` imports `DIST` from that helper; tests about the rest of a page use `withoutDoodle()`
+- `npm run check`: `astro check` + lint + `npm test` + `test:doodle-dist` + the site checks (see "Definition of done")
 - `npm run build`: `cv` + `projects` + `astro build`
 - `npm run preview`: serve the production build locally
 - `npm run test:e2e`: Playwright end-to-end tests (`tests/e2e/*.spec.ts`) against the existing build

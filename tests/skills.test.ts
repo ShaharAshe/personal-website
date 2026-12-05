@@ -8,11 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getResume } from '../src/lib/resume.ts';
 import { skillsContent } from '../src/lib/skills.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const validFixture = path.join(ROOT, 'tests', 'fixtures', 'resume-valid.yaml');
-const htmlPath = path.join(ROOT, 'dist', 'index.html');
-const skip = fs.existsSync(htmlPath) ? false : 'no dist/index.html: run npm run build first';
+const htmlPath = path.join(DIST, 'index.html');
 const html = skip ? '' : fs.readFileSync(htmlPath, 'utf8');
 const section = html.match(/<section\b[^>]*\bdata-skills\b[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
 

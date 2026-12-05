@@ -1,5 +1,6 @@
 // Tests for the homepage Hero: the pure helpers in src/lib/hero.ts, the resume PDF file name staying in
-// sync with scripts/cv/paths.js, and the built Hero in dist/index.html (skipped without a build).
+// sync with scripts/cv/paths.js, and the built Hero in dist/index.html (skipped without a build; also run against
+// dist-doodle/, tests/helpers/dist.ts).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,13 +10,15 @@ import { RESUME_BASENAME } from '../scripts/cv/paths.js';
 import { UnknownNetworkError, heroContent, socialIcon } from '../src/lib/hero.ts';
 import { getResume } from '../src/lib/resume.ts';
 import { RESUME_PDF_FILENAME, RESUME_PDF_URL } from '../src/lib/resume-pdf.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
+import { withoutDoodle } from './helpers/doodle.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const validFixture = path.join(ROOT, 'tests', 'fixtures', 'resume-valid.yaml');
-const htmlPath = path.join(ROOT, 'dist', 'index.html');
-const skip = fs.existsSync(htmlPath) ? false : 'no dist/index.html: run npm run build first';
-const html = skip ? '' : fs.readFileSync(htmlPath, 'utf8');
-const hero = html.match(/<section\b[^>]*\bdata-hero\b[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
+const html = skip ? '' : fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
+// The Hero's own markup. On a doodle day the doodle sits in the profile row with its own script and style; its rules
+// are in tests/doodles-dist.test.ts, so these tests check everything else.
+const hero = withoutDoodle(html, DIST).match(/<section\b[^>]*\bdata-hero\b[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
 
 const decode = (text: string) =>
   text

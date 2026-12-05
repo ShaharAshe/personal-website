@@ -11,9 +11,9 @@ import zlib from 'node:zlib';
 import { CF_BEACON_SRC } from '../src/lib/analytics.ts';
 import { pageJsGzipBytes, pageScripts } from './helpers/page-js.ts';
 import { listSiteFiles } from '../scripts/checks/dist-files.ts';
+import { DIST } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const skip = fs.existsSync(path.join(DIST, '404.html')) ? false : 'no dist/404.html: run npm run build first';
 
 const read = (...parts: string[]) => (skip ? '' : fs.readFileSync(path.join(DIST, ...parts), 'utf8'));

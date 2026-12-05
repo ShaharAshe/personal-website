@@ -11,9 +11,9 @@ import { findPhone, phonePattern, readPhone } from '../scripts/checks/phone.ts';
 import { getEmailParts, getResume } from '../src/lib/resume.ts';
 import { readIco } from '../scripts/og/ico.ts';
 import { OG_IMAGE, SITE_ICONS } from '../src/lib/seo.ts';
+import { DIST } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const skip = fs.existsSync(path.join(DIST, 'sitemap.xml')) ? false : 'no dist/sitemap.xml: run npm run build first';
 const SITE = fs.readFileSync(path.join(ROOT, 'astro.config.mjs'), 'utf8').match(/^\s*site:\s*'([^']+)'/m)?.[1] ?? '';
 

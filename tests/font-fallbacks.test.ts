@@ -16,10 +16,9 @@ import {
   fallbackFace,
   type FontMetrics,
 } from '../src/lib/font-fallbacks.mts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
-const skip = fs.existsSync(path.join(DIST, 'index.html')) ? false : 'no dist/index.html: run npm run build first';
 
 /** A metrics row without its source note. */
 const numbers = ({ unitsPerEm, ascent, descent, lineGap, xWidthAvg }: FontMetrics) => ({

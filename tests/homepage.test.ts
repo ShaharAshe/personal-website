@@ -1,7 +1,7 @@
 // Tests for the assembled homepage and the site footer, on the built site (skipped without a build). The
 // footer and link-text tests run over every built page, so /resume (2.11) and the 404 page (2.12) are
 // covered as soon as they exist. Comparisons with the real email parts only ever report true/false, so a
-// failure never prints them.
+// failure never prints them. Also run against dist-doodle/ (tests/helpers/dist.ts).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,12 +9,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { listSiteFiles } from '../scripts/checks/dist-files.ts';
 import { getEmailParts, getResume } from '../src/lib/resume.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
+import { withoutDoodle } from './helpers/doodle.ts';
 
-const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
-const htmlPath = path.join(DIST, 'index.html');
-const skip = fs.existsSync(htmlPath) ? false : 'no dist/index.html: run npm run build first';
-const html = skip ? '' : fs.readFileSync(htmlPath, 'utf8');
+const html = skip ? '' : fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
 
 const pages = skip
   ? []
@@ -60,7 +58,8 @@ test('the homepage has the five sections in order, with their ids', { skip }, ()
 });
 
 test('the temporary swatch content is gone', { skip }, () => {
-  const main = html.match(/<main\b[\s\S]*<\/main>/)?.[0] ?? '';
+  // Without the doodle: its inline style uses the tokens on purpose (var(--text), var(--surface)).
+  const main = withoutDoodle(html, DIST).match(/<main\b[\s\S]*<\/main>/)?.[0] ?? '';
   assert.ok(main, 'no <main>');
   assert.doesNotMatch(main, /swatch|Design tokens|Accent button|Outline button|Text on --/i);
   assert.doesNotMatch(main, /--(bg|surface|text|accent|border)\b/);

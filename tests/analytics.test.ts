@@ -9,10 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CF_BEACON_SCRIPT, listHtmlPages } from '../scripts/csp/csp.mts';
 import { CF_BEACON_SRC, CF_BEACON_TOKEN, analyticsBeacon } from '../src/lib/analytics.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
-const skip = fs.existsSync(path.join(DIST, 'index.html')) ? false : 'no dist/index.html: run npm run build first';
 
 // --- the gate ---
 
