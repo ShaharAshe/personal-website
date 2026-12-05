@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DONE, OBSERVER_OPTIONS, PENDING, REVEAL_ATTR, revealsNow, startsPending } from '../src/lib/reveal.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
 
 // --- startsPending ---
 
@@ -54,9 +55,6 @@ test('the observer uses threshold 0 and a bottom margin, so a section taller tha
 
 // --- The build ---
 
-const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
-const skip = fs.existsSync(path.join(DIST, 'index.html')) ? false : 'no dist/index.html: run npm run build first';
 const read = (file: string) => fs.readFileSync(path.join(DIST, file), 'utf8');
 const PAGES = ['index.html', 'resume/index.html', '404.html'];
 

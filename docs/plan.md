@@ -220,6 +220,15 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
   non-blank line appears exactly once. CLAUDE.md now sets the rule (archive read only when needed, finished entries at
   most ~10 lines) and README links the archive. No code read plan.md's text, so nothing else changed.
 
+- [x] **2.35 The daily build fails on doodle days** — On 2026-12-04 the Hanukkah doodle reached `dist/` and two tests
+  failed (a script in the Hero; token names in `<main>`, from the doodle's inline style), so the daily build and every
+  PR were red. Nothing had deployed. `withoutDoodle()` (`tests/helpers/doodle.ts`) removes only the doodle's div, style
+  and script, found by `data-doodle` rather than by date. The built-site tests now pick their build through
+  `tests/helpers/dist.ts`, and `npm run test:doodle-dist` (in `npm run check`) reruns them against `dist-doodle/`. The
+  e2e keyboard test in `experience.spec.ts` (the doodle is a Tab stop) runs on both builds. Deviation: the PDF presence
+  check in `cache-headers.test.ts` applies to `dist/` only, because `doodle:build` doesn't publish the PDF. Open: the
+  rest of the e2e suite still runs against `dist/` only.
+
 ## Fun (after MVP)
 
 Small extras for curious visitors, added after the MVP is live (2.16) and before Milestone 3. None of them

@@ -31,9 +31,9 @@ import { CTF_CONSOLE_LINE } from '../src/lib/ctf.mts';
 import { getResume } from '../src/lib/resume.ts';
 import { OPEN_TO_WORK } from '../src/lib/site.ts';
 import { themeInitScript } from '../src/lib/theme-init.ts';
+import { DIST } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const skip = fs.existsSync(path.join(DIST, '_headers')) ? false : 'no dist/_headers: run npm run build first';
 
 // The headers every path must get, besides the CSP. X-Robots-Tag stays until the custom domain (plan.md Task 4.2).

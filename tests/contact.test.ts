@@ -11,12 +11,12 @@ import path from 'node:path';
 import { ContactDataError, contactContent } from '../src/lib/contact.ts';
 import { getEmailParts, getResume } from '../src/lib/resume.ts';
 import { listSiteFiles } from '../scripts/checks/dist-files.ts';
+import { DIST, distSkip } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const validFixture = path.join(ROOT, 'tests', 'fixtures', 'resume-valid.yaml');
 const htmlPath = path.join(DIST, 'index.html');
-const skip = fs.existsSync(htmlPath) ? false : 'no dist/index.html: run npm run build first';
+const skip = distSkip;
 const html = skip ? '' : fs.readFileSync(htmlPath, 'utf8');
 const section = html.match(/<section\b[^>]*\bdata-contact\b[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
 const hero = html.match(/<section\b[^>]*\bdata-hero\b[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';

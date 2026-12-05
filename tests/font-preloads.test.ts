@@ -11,10 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FONT_PRELOADS_ATTR, INTER_PRELOAD_WEIGHTS, MONO_PRELOAD_WEIGHTS } from '../src/lib/font-preloads.ts';
 import { themeInitScript } from '../src/lib/theme-init.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
 
-const DIST = path.join(import.meta.dirname, '..', 'dist');
 const PAGES = ['index.html', path.join('resume', 'index.html'), '404.html'];
-const skip = fs.existsSync(path.join(DIST, 'index.html')) ? false : 'no dist/index.html: run npm run build first';
 
 type Attrs = Record<string, string>;
 

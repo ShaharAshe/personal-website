@@ -12,9 +12,9 @@ import { getEmailParts, getResume, type PublicResume } from '../src/lib/resume.t
 import { dateRange } from '../src/lib/resume-dates.ts';
 import { SPOKEN_LANGUAGES_LABEL, displayUrl, resumePageContent } from '../src/lib/resume-page.ts';
 import { RESUME_PDF_FILENAME, RESUME_PDF_URL } from '../src/lib/resume-pdf.ts';
+import { DIST } from './helpers/dist.ts';
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const validFixture = path.join(ROOT, 'tests', 'fixtures', 'resume-valid.yaml');
 const htmlPath = path.join(DIST, 'resume', 'index.html');
 const homePath = path.join(DIST, 'index.html');

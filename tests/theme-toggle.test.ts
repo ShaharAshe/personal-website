@@ -11,6 +11,7 @@ import { CF_BEACON_SRC } from '../src/lib/analytics.ts';
 import { FONT_PRELOADS_ATTR } from '../src/lib/font-preloads.ts';
 import { SITE_ICONS } from '../src/lib/seo.ts';
 import { BEACON_GZIP_BYTES, pageJsGzipBytes, pageScripts } from './helpers/page-js.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
 import {
   STYLE_STORAGE_KEY,
   STYLES,
@@ -171,9 +172,7 @@ test('faviconFor: a saved theme, terminal on then off gives the terminal icon, t
 // --- Built homepage ---
 
 const ROOT = path.join(import.meta.dirname, '..');
-const DIST = path.join(ROOT, 'dist');
 const htmlPath = path.join(DIST, 'index.html');
-const skip = fs.existsSync(htmlPath) ? false : 'no dist/index.html: run npm run build first';
 const html = skip ? '' : fs.readFileSync(htmlPath, 'utf8');
 const nav = html.match(/<nav aria-label="Main"[\s\S]*?<\/nav>/)?.[0] ?? '';
 const button = nav.match(/<button\b[^>]*data-theme-toggle[^>]*>[\s\S]*?<\/button>/)?.[0] ?? '';

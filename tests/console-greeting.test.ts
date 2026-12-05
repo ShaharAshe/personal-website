@@ -23,6 +23,7 @@ import { joinEmail } from '../src/lib/email-client.ts';
 import { getEmailParts, getResume } from '../src/lib/resume.ts';
 import { OPEN_TO_WORK, SOURCE_REPO_URL } from '../src/lib/site.ts';
 import { contrast } from './helpers/contrast.ts';
+import { DIST, distSkip as skip } from './helpers/dist.ts';
 
 const { name, profiles } = getResume().basics;
 const urlOf = (network: string) => profiles.find((p) => p.network === network)?.url ?? '';
@@ -148,8 +149,6 @@ test('consoleGreetingScript writes "<" as \\u003c, so the text can never close t
 
 // --- the build ---
 
-const DIST = path.join(import.meta.dirname, '..', 'dist');
-const skip = fs.existsSync(path.join(DIST, 'index.html')) ? false : 'no dist/index.html: run npm run build first';
 const built = consoleGreetingScript(consoleGreeting({ profiles, openToWork: OPEN_TO_WORK, clue }));
 const greetingsIn = (page: string) =>
   extractInline(fs.readFileSync(path.join(DIST, page), 'utf8')).scripts.filter((s) => s.includes('console.'));

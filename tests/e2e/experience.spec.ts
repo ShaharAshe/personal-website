@@ -4,6 +4,7 @@
 
 import { type Page } from '@playwright/test';
 import { expect, test } from './fixtures.ts';
+import { DOODLE_PORT } from '../../scripts/doodles/doodle-server.ts';
 import { THEMES } from '../../src/lib/theme.ts';
 import { expectFocusRing, expectTheme } from './helpers.ts';
 
@@ -17,21 +18,39 @@ test('the nav "Experience" link brings the section into view', async ({ page }) 
   await expect(experience(page).getByRole('heading', { level: 2, name: 'Experience' })).toBeInViewport();
 });
 
-test('keyboard: after the Hero email icon (its last stop), Tab reaches the full-resume link with a focus ring', async ({
-  page,
-}) => {
-  await page.goto('/');
-  const last = page.locator('[data-hero]').getByRole('link', { name: 'Email', exact: true });
-  // Focus by keyboard (Shift+Tab, Tab), so :focus-visible applies.
-  await last.focus();
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Tab');
-  await expect(last).toBeFocused();
+// On a doodle day (Task F.4) the doodle's link is the Hero's last stop, after the email icon. Both builds: dist/ has a
+// doodle only on a doodle day, dist-doodle/ always has one (Task 2.35), so this holds on any date.
+for (const build of [
+  { name: 'dist', baseURL: undefined },
+  { name: 'dist-doodle', baseURL: `http://127.0.0.1:${DOODLE_PORT}` },
+]) {
+  test.describe(build.name, () => {
+    if (build.baseURL) test.use({ baseURL: build.baseURL });
 
-  await page.keyboard.press('Tab');
-  await expect(fullResume(page)).toHaveAttribute('href', '/resume');
-  await expectFocusRing(fullResume(page));
-});
+    test('keyboard: after the Hero email icon and the doodle if any, Tab reaches the full-resume link with a focus ring', async ({
+      page,
+    }) => {
+      await page.goto('/');
+      const email = page.locator('[data-hero]').getByRole('link', { name: 'Email', exact: true });
+      // Focus by keyboard (Shift+Tab, Tab), so :focus-visible applies.
+      await email.focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(email).toBeFocused();
+
+      const doodle = page.locator('[data-doodle-link]');
+      if (build.name === 'dist-doodle') await expect(doodle).toHaveCount(1);
+      if ((await doodle.count()) > 0) {
+        await page.keyboard.press('Tab');
+        await expect(doodle).toBeFocused();
+      }
+
+      await page.keyboard.press('Tab');
+      await expect(fullResume(page)).toHaveAttribute('href', '/resume');
+      await expectFocusRing(fullResume(page));
+    });
+  });
+}
 
 for (const width of [375, 1280]) {
   for (const theme of THEMES) {

@@ -10,8 +10,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DIST } from './helpers/dist.ts';
 
-const DIST = path.join(import.meta.dirname, '..', 'dist');
 const PAGES = { '/': 'index.html', '/resume': 'resume/index.html', '/no-such-page (404)': '404.html' };
 const skip = Object.values(PAGES).every((file) => fs.existsSync(path.join(DIST, file)))
   ? false
