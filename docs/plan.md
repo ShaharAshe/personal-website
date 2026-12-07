@@ -212,6 +212,17 @@ later, only in Milestone 3 when the contact form needs a server-rendered route. 
 
 - [x] **2.32 Four follow-up fixes to `/site-health` and `/deps-fix`, and the end of the 2026-11-28 incident** (archived: docs/plan-archive.md)
 
+- [x] **2.33 Close the high `ws` advisory and the low `minimatch` alert** — Both dev-only: `ws` 8.21.0 (GHSA-37g9-w4hg-h9qr)
+  runs only in `wrangler dev`'s miniflare on 127.0.0.1; `minimatch` 11.0.9 (GHSA-3924-r96c-gp9w) only matches lint globs.
+  miniflare pins `ws` exactly and wrangler pins miniflare. Only wrangler 4.171.0 brings a patched `ws`, but it adds ~40
+  packages (34.5 MB) and changes the production deploy tool. So: override `{ "miniflare": { "ws": "8.23.1" } }` (wrangler
+  stays ^4.153.0) and `npm update minimatch` (lockfile-only, 11.0.10). No new packages; npm audit 3 high + 1 low → 0.
+  Remove the override when we bump wrangler to a 4.x release whose miniflare already depends on `ws` 8.23.0 or later and
+  lock-diff shows no large set of new packages. Open: `/deps-fix` or `/site-health` should flag that. Tests unchanged
+  (npm test 859, Windows e2e 455). Local Linux e2e couldn't finish: Docker dropped the container twice after 19/19
+  passed; CI's Linux run gates it. Watchdog verified end to end on 2026-12-03: issue #28 opened, the owner got the
+  notification, the next run closed it.
+
 - [x] **2.34 Move finished tasks out of plan.md** — plan.md had grown to ~2,850 lines and was read in most sessions.
   Finished tasks moved word for word to `docs/plan-archive.md` (same order and milestone headings); plan.md keeps the
   top sections, open tasks in full and a one-line index entry per finished task. Done with a one-off script outside
