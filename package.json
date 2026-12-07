@@ -61,5 +61,10 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.73.0",
     "wrangler": "^4.153.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.1"
+    }
   }
 }
